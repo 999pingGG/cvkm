@@ -3,6 +3,7 @@
 #define _CVKM_H_
 #include <math.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef CVKM_ENABLE_FLECS
@@ -67,13 +68,49 @@
 // This is left ignored because in some macros using _Generic we list both const and non-const types. Some compilers
 // (clang and possibly others...?) throw a warning complaining about unreachable cases because qualifiers (const and
 // others) are discarded, so we just tell them to shut up, we use the same function in both variants anyway.
-#pragma GCC diagnostic ignored "-Wunreachable-code-generic-assoc"
+#if __has_warning("-Wunreachable-code-generic-assoc")
+#pragma clang diagnostic ignored "-Wunreachable-code-generic-assoc"
+#endif
 #endif
 
 #if !defined(_MSC_VER) || defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 #endif
+
+#define CVKM_COMMA() ,
+#define CVKM_NO_SEPARATOR()
+
+// Each row supplies the same type information to declarations and dispatch.
+#define CVKM_INT_VECTOR_TYPES_FOR_DIMENSION(apply, separator, dim, ...) \
+  apply(bvec##dim, int8_t, __VA_ARGS__) separator() \
+  apply(ubvec##dim, uint8_t, __VA_ARGS__) separator() \
+  apply(svec##dim, int16_t, __VA_ARGS__) separator() \
+  apply(usvec##dim, uint16_t, __VA_ARGS__) separator() \
+  apply(ivec##dim, int32_t, __VA_ARGS__) separator() \
+  apply(uvec##dim, uint32_t, __VA_ARGS__) separator() \
+  apply(lvec##dim, int64_t, __VA_ARGS__) separator() \
+  apply(ulvec##dim, uint64_t, __VA_ARGS__)
+
+#define CVKM_FLOAT_VECTOR_TYPES_FOR_DIMENSION(apply, separator, dim, ...) \
+  apply(vec##dim, float, __VA_ARGS__) separator() \
+  apply(dvec##dim, double, __VA_ARGS__)
+
+#define CVKM_VECTOR_TYPES_FOR_DIMENSION(apply, separator, dim, ...) \
+  CVKM_INT_VECTOR_TYPES_FOR_DIMENSION(apply, separator, dim, __VA_ARGS__) separator() \
+  CVKM_FLOAT_VECTOR_TYPES_FOR_DIMENSION(apply, separator, dim, __VA_ARGS__)
+
+#define CVKM_VECTOR_TYPES(apply, separator, ...) \
+  CVKM_VECTOR_TYPES_FOR_DIMENSION(apply, separator, 2, __VA_ARGS__) separator() \
+  CVKM_VECTOR_TYPES_FOR_DIMENSION(apply, separator, 3, __VA_ARGS__) separator() \
+  CVKM_VECTOR_TYPES_FOR_DIMENSION(apply, separator, 4, __VA_ARGS__)
+
+#define CVKM_VECTOR_OUTPUT_ASSOC(vec_type, scalar_type, operation) \
+  vkm_##vec_type*: vkm_##vec_type##_##operation
+
+#define CVKM_VECTOR_INPUT_ASSOC(vec_type, scalar_type, operation) \
+  CVKM_VECTOR_OUTPUT_ASSOC(vec_type, scalar_type, operation), \
+  const vkm_##vec_type*: vkm_##vec_type##_##operation
 
 #define CVKM_DEFINE_VEC2(prefix, type) typedef union vkm_##prefix##vec2 {\
   struct {\
@@ -413,7 +450,7 @@ typedef union vkm_mat4 {
   { { 0.0f, 0.0f, 1.0f } },\
 } }
 
-#define CVKM_MAT3_IDENTITY (vkm_mat3)CVKM_MAT3_IDENTITY_INIT
+#define CVKM_MAT3_IDENTITY ((vkm_mat3)CVKM_MAT3_IDENTITY_INIT)
 
 #define CVKM_MAT4_IDENTITY_INIT { {\
   { { 1.0f, 0.0f, 0.0f, 0.0f } },\
@@ -422,186 +459,89 @@ typedef union vkm_mat4 {
   { { 0.0f, 0.0f, 0.0f, 1.0f } },\
 } }
 
-#define CVKM_MAT4_IDENTITY (vkm_mat4)CVKM_MAT4_IDENTITY_INIT
+#define CVKM_MAT4_IDENTITY ((vkm_mat4)CVKM_MAT4_IDENTITY_INIT)
 
-#define CVKM_VEC2_OPERATION(type, operation, operator) static void vkm_##type##_##operation(\
+// Keep small unsigned products and sums out of signed int arithmetic.
+#define CVKM_UNSIGNED_OPERAND(value) _Generic((value),\
+  uint8_t: (uint32_t)(value),\
+  uint16_t: (uint32_t)(value),\
+  default: (value)\
+)
+
+#define CVKM_VECTOR_COMPONENTS_2(apply, ...) apply(x, __VA_ARGS__) apply(y, __VA_ARGS__)
+#define CVKM_VECTOR_COMPONENTS_3(apply, ...) CVKM_VECTOR_COMPONENTS_2(apply, __VA_ARGS__) apply(z, __VA_ARGS__)
+#define CVKM_VECTOR_COMPONENTS_4(apply, ...) CVKM_VECTOR_COMPONENTS_3(apply, __VA_ARGS__) apply(w, __VA_ARGS__)
+
+#define CVKM_VECTOR_FIELD(vector, member) ((vector)->member)
+#define CVKM_SCALAR_FIELD(scalar, member) (scalar)
+
+#define CVKM_ARITHMETIC_COMPONENT(member, a, b, operator, field) \
+  CVKM_UNSIGNED_OPERAND((a)->member) operator field(b, member),
+
+#define CVKM_MULADD_COMPONENT(member, a, b, result, field) \
+  (result)->member += CVKM_UNSIGNED_OPERAND((a)->member) * field(b, member);
+
+#define CVKM_VEC_OPERATION(dim, type, operation, operator) static void vkm_##type##_##operation(\
   const vkm_##type* a,\
   const vkm_##type* b,\
   vkm_##type* result\
 ) {\
-  *result = (vkm_##type){ { a->x operator b->x, a->y operator b->y } };\
+  *result = (vkm_##type){ { CVKM_VECTOR_COMPONENTS_##dim(CVKM_ARITHMETIC_COMPONENT, a, b, operator, CVKM_VECTOR_FIELD) } };\
 }
 
-#define CVKM_VEC2_MULADD_OPERATIONS(type, scalar_type) static void vkm_##type##_muladd(\
-  const vkm_##type* a,\
-  const vkm_##type* b,\
-  vkm_##type* result\
-) {\
-  result->x += a->x * b->x;\
-  result->y += a->y * b->y;\
-}\
-\
-static void vkm_##type##_muladd_scalar(\
-  const vkm_##type* vector,\
-  const scalar_type scalar,\
-  vkm_##type* result\
-) {\
-  result->x += vector->x * scalar;\
-  result->y += vector->y * scalar;\
-}
-
-#define CVKM_VEC2_SCALAR_OPERATION(vec_type, scalar_type, operation, operator)\
-static void vkm_##vec_type##_##operation##_scalar(\
-  const vkm_##vec_type* vec,\
-  const scalar_type scalar,\
-  vkm_##vec_type* result\
-) {\
-  *result = (vkm_##vec_type){ { vec->x operator scalar, vec->y operator scalar } };\
-}
-
-#define CVKM_VEC2_ALL_OPERATIONS(vec_type, scalar_type) CVKM_VEC2_OPERATION(vec_type, add, +)\
-  CVKM_VEC2_OPERATION(vec_type, sub, -)\
-  CVKM_VEC2_OPERATION(vec_type, mul, *)\
-  CVKM_VEC2_OPERATION(vec_type, div, /)\
-  CVKM_VEC2_MULADD_OPERATIONS(vec_type, scalar_type)\
-  CVKM_VEC2_SCALAR_OPERATION(vec_type, scalar_type, add, +)\
-  CVKM_VEC2_SCALAR_OPERATION(vec_type, scalar_type, sub, -)\
-  CVKM_VEC2_SCALAR_OPERATION(vec_type, scalar_type, mul, *)\
-  CVKM_VEC2_SCALAR_OPERATION(vec_type, scalar_type, div, /)
-
-CVKM_VEC2_ALL_OPERATIONS(bvec2, int8_t)
-CVKM_VEC2_ALL_OPERATIONS(ubvec2, uint8_t)
-CVKM_VEC2_ALL_OPERATIONS(svec2, int16_t)
-CVKM_VEC2_ALL_OPERATIONS(usvec2, uint16_t)
-CVKM_VEC2_ALL_OPERATIONS(ivec2, int32_t)
-CVKM_VEC2_ALL_OPERATIONS(uvec2, uint32_t)
-CVKM_VEC2_ALL_OPERATIONS(lvec2, int64_t)
-CVKM_VEC2_ALL_OPERATIONS(ulvec2, uint64_t)
-CVKM_VEC2_ALL_OPERATIONS(vec2, float)
-CVKM_VEC2_ALL_OPERATIONS(dvec2, double)
-
-#define CVKM_VEC3_OPERATION(type, operation, operator) static void vkm_##type##_##operation(\
-  const vkm_##type* a,\
-  const vkm_##type* b,\
-  vkm_##type* result\
-) {\
-  *result = (vkm_##type){ { a->x operator b->x, a->y operator b->y, a->z operator b->z } };\
-}
-
-#define CVKM_VEC3_MULADD_OPERATIONS(type, scalar_type) static void vkm_##type##_muladd(\
-  const vkm_##type* a,\
-  const vkm_##type* b,\
-  vkm_##type* result\
-) {\
-  result->x += a->x * b->x;\
-  result->y += a->y * b->y;\
-  result->z += a->z * b->z;\
-}\
-\
-static void vkm_##type##_muladd_scalar(\
-  const vkm_##type* vector,\
-  const scalar_type scalar,\
-  vkm_##type* result\
-) {\
-  result->x += vector->x * scalar;\
-  result->y += vector->y * scalar;\
-  result->z += vector->z * scalar;\
-}
-
-#define CVKM_VEC3_SCALAR_OPERATION(vec_type, scalar_type, operation, operator)\
-static void vkm_##vec_type##_##operation##_scalar(\
-  const vkm_##vec_type* vec,\
-  const scalar_type scalar,\
-  vkm_##vec_type* result\
-) {\
-  *result = (vkm_##vec_type){ { vec->x operator scalar, vec->y operator scalar, vec->z operator scalar } };\
-}
-
-#define CVKM_VEC3_ALL_OPERATIONS(vec_type, scalar_type) CVKM_VEC3_OPERATION(vec_type, add, +)\
-  CVKM_VEC3_OPERATION(vec_type, sub, -)\
-  CVKM_VEC3_OPERATION(vec_type, mul, *)\
-  CVKM_VEC3_OPERATION(vec_type, div, /)\
-  CVKM_VEC3_MULADD_OPERATIONS(vec_type, scalar_type)\
-  CVKM_VEC3_SCALAR_OPERATION(vec_type, scalar_type, add, +)\
-  CVKM_VEC3_SCALAR_OPERATION(vec_type, scalar_type, sub, -)\
-  CVKM_VEC3_SCALAR_OPERATION(vec_type, scalar_type, mul, *)\
-  CVKM_VEC3_SCALAR_OPERATION(vec_type, scalar_type, div, /)
-
-CVKM_VEC3_ALL_OPERATIONS(bvec3, int8_t)
-CVKM_VEC3_ALL_OPERATIONS(ubvec3, uint8_t)
-CVKM_VEC3_ALL_OPERATIONS(svec3, int16_t)
-CVKM_VEC3_ALL_OPERATIONS(usvec3, uint16_t)
-CVKM_VEC3_ALL_OPERATIONS(ivec3, int32_t)
-CVKM_VEC3_ALL_OPERATIONS(uvec3, uint32_t)
-CVKM_VEC3_ALL_OPERATIONS(lvec3, int64_t)
-CVKM_VEC3_ALL_OPERATIONS(ulvec3, uint64_t)
-CVKM_VEC3_ALL_OPERATIONS(vec3, float)
-CVKM_VEC3_ALL_OPERATIONS(dvec3, double)
-
-#define CVKM_VEC4_OPERATION(type, operation, operator) static void vkm_##type##_##operation(\
-  const vkm_##type* a,\
-  const vkm_##type* b,\
-  vkm_##type* result\
-) {\
-  *result = (vkm_##type){ { a->x operator b->x, a->y operator b->y, a->z operator b->z, a->w operator b->w } };\
-}
-
-#define CVKM_VEC4_MULADD_OPERATIONS(type, scalar_type) static void vkm_##type##_muladd(\
-  const vkm_##type* a,\
-  const vkm_##type* b,\
-  vkm_##type* result\
-) {\
-  result->x += a->x * b->x;\
-  result->y += a->y * b->y;\
-  result->z += a->z * b->z;\
-  result->w += a->w * b->w;\
-}\
-\
-static void vkm_##type##_muladd_scalar(\
-  const vkm_##type* vector,\
-  const scalar_type scalar,\
-  vkm_##type* result\
-) {\
-  result->x += vector->x * scalar;\
-  result->y += vector->y * scalar;\
-  result->z += vector->z * scalar;\
-  result->w += vector->w * scalar;\
-}
-
-#define CVKM_VEC4_SCALAR_OPERATION(vec_type, scalar_type, operation, operator)\
-static void vkm_##vec_type##_##operation##_scalar(\
-  const vkm_##vec_type* vec,\
-  const scalar_type scalar,\
-  vkm_##vec_type* result\
-) {\
-  *result = (vkm_##vec_type){ {\
-    vec->x operator scalar,\
-    vec->y operator scalar,\
-    vec->z operator scalar,\
-    vec->w operator scalar,\
+#define CVKM_VEC_SCALAR_OPERATION(dim, type, scalar_type, operation, operator) \
+static void vkm_##type##_##operation##_scalar(const vkm_##type* vec, const scalar_type scalar, vkm_##type* result) {\
+  *result = (vkm_##type){ {\
+    CVKM_VECTOR_COMPONENTS_##dim(CVKM_ARITHMETIC_COMPONENT, vec, scalar, operator, CVKM_SCALAR_FIELD)\
   } };\
 }
 
-#define CVKM_VEC4_ALL_OPERATIONS(vec_type, scalar_type) CVKM_VEC4_OPERATION(vec_type, add, +)\
-  CVKM_VEC4_OPERATION(vec_type, sub, -)\
-  CVKM_VEC4_OPERATION(vec_type, mul, *)\
-  CVKM_VEC4_OPERATION(vec_type, div, /)\
-  CVKM_VEC4_MULADD_OPERATIONS(vec_type, scalar_type)\
-  CVKM_VEC4_SCALAR_OPERATION(vec_type, scalar_type, add, +)\
-  CVKM_VEC4_SCALAR_OPERATION(vec_type, scalar_type, sub, -)\
-  CVKM_VEC4_SCALAR_OPERATION(vec_type, scalar_type, mul, *)\
-  CVKM_VEC4_SCALAR_OPERATION(vec_type, scalar_type, div, /)
+#define CVKM_VEC_MULADD_OPERATIONS(dim, type, scalar_type) static void vkm_##type##_muladd(\
+  const vkm_##type* a,\
+  const vkm_##type* b,\
+  vkm_##type* result\
+) {\
+  CVKM_VECTOR_COMPONENTS_##dim(CVKM_MULADD_COMPONENT, a, b, result, CVKM_VECTOR_FIELD)\
+}\
+\
+static void vkm_##type##_muladd_scalar(const vkm_##type* vector, const scalar_type scalar, vkm_##type* result) {\
+  CVKM_VECTOR_COMPONENTS_##dim(CVKM_MULADD_COMPONENT, vector, scalar, result, CVKM_SCALAR_FIELD)\
+}
 
-CVKM_VEC4_ALL_OPERATIONS(bvec4, int8_t)
-CVKM_VEC4_ALL_OPERATIONS(ubvec4, uint8_t)
-CVKM_VEC4_ALL_OPERATIONS(svec4, int16_t)
-CVKM_VEC4_ALL_OPERATIONS(usvec4, uint16_t)
-CVKM_VEC4_ALL_OPERATIONS(ivec4, int32_t)
-CVKM_VEC4_ALL_OPERATIONS(uvec4, uint32_t)
-CVKM_VEC4_ALL_OPERATIONS(lvec4, int64_t)
-CVKM_VEC4_ALL_OPERATIONS(ulvec4, uint64_t)
-CVKM_VEC4_ALL_OPERATIONS(vec4, float)
-CVKM_VEC4_ALL_OPERATIONS(dvec4, double)
+#define CVKM_VEC_ALL_OPERATIONS(dim, vec_type, scalar_type) \
+  CVKM_VEC_OPERATION(dim, vec_type, add, +)\
+  CVKM_VEC_OPERATION(dim, vec_type, sub, -)\
+  CVKM_VEC_OPERATION(dim, vec_type, mul, *)\
+  CVKM_VEC_OPERATION(dim, vec_type, div, /)\
+  CVKM_VEC_MULADD_OPERATIONS(dim, vec_type, scalar_type)\
+  CVKM_VEC_SCALAR_OPERATION(dim, vec_type, scalar_type, add, +)\
+  CVKM_VEC_SCALAR_OPERATION(dim, vec_type, scalar_type, sub, -)\
+  CVKM_VEC_SCALAR_OPERATION(dim, vec_type, scalar_type, mul, *)\
+  CVKM_VEC_SCALAR_OPERATION(dim, vec_type, scalar_type, div, /)
+
+#define CVKM_VEC2_OPERATION(type, operation, operator) CVKM_VEC_OPERATION(2, type, operation, operator)
+#define CVKM_VEC2_MULADD_OPERATIONS(type, scalar_type) CVKM_VEC_MULADD_OPERATIONS(2, type, scalar_type)
+#define CVKM_VEC2_SCALAR_OPERATION(vec_type, scalar_type, operation, operator) \
+  CVKM_VEC_SCALAR_OPERATION(2, vec_type, scalar_type, operation, operator)
+#define CVKM_VEC2_ALL_OPERATIONS(vec_type, scalar_type) CVKM_VEC_ALL_OPERATIONS(2, vec_type, scalar_type)
+
+#define CVKM_VEC3_OPERATION(type, operation, operator) CVKM_VEC_OPERATION(3, type, operation, operator)
+#define CVKM_VEC3_MULADD_OPERATIONS(type, scalar_type) CVKM_VEC_MULADD_OPERATIONS(3, type, scalar_type)
+#define CVKM_VEC3_SCALAR_OPERATION(vec_type, scalar_type, operation, operator) \
+  CVKM_VEC_SCALAR_OPERATION(3, vec_type, scalar_type, operation, operator)
+#define CVKM_VEC3_ALL_OPERATIONS(vec_type, scalar_type) CVKM_VEC_ALL_OPERATIONS(3, vec_type, scalar_type)
+
+#define CVKM_VEC4_OPERATION(type, operation, operator) CVKM_VEC_OPERATION(4, type, operation, operator)
+#define CVKM_VEC4_MULADD_OPERATIONS(type, scalar_type) CVKM_VEC_MULADD_OPERATIONS(4, type, scalar_type)
+#define CVKM_VEC4_SCALAR_OPERATION(vec_type, scalar_type, operation, operator) \
+  CVKM_VEC_SCALAR_OPERATION(4, vec_type, scalar_type, operation, operator)
+#define CVKM_VEC4_ALL_OPERATIONS(vec_type, scalar_type) CVKM_VEC_ALL_OPERATIONS(4, vec_type, scalar_type)
+
+#define CVKM_DEFINE_VECTOR_ARITHMETIC(vec_type, scalar_type, dim) CVKM_VEC_ALL_OPERATIONS(dim, vec_type, scalar_type)
+
+CVKM_VECTOR_TYPES_FOR_DIMENSION(CVKM_DEFINE_VECTOR_ARITHMETIC, CVKM_NO_SEPARATOR, 2, 2)
+CVKM_VECTOR_TYPES_FOR_DIMENSION(CVKM_DEFINE_VECTOR_ARITHMETIC, CVKM_NO_SEPARATOR, 3, 3)
+CVKM_VECTOR_TYPES_FOR_DIMENSION(CVKM_DEFINE_VECTOR_ARITHMETIC, CVKM_NO_SEPARATOR, 4, 4)
 
 static float vkm_lerpf(const float a, const float b, const float t) {
   return a + (b - a) * t;
@@ -611,12 +551,51 @@ static double vkm_lerp(const double a, const double b, const double t) {
   return a + (b - a) * t;
 }
 
+static uint64_t cvkm_lerp_integer(uint64_t a, uint64_t b, bool increasing, double t) {
+  if (t == 1.0) {
+    return b;
+  }
+
+  // Take the distance before converting, including across the signed range.
+  const uint64_t distance = increasing ? b - a : a - b;
+  uint64_t offset = distance / 2;
+  if (t != 0.5) {
+    const double weight = fabs(t);
+    // Keep the usual distances in double precision and check the range before casting.
+    if (distance <= (UINT64_C(1) << 53)) {
+      const double scaled = (double)distance * weight;
+      if (!(scaled < 0x1p64)) {
+        return a;
+      }
+      offset = (uint64_t)scaled;
+    } else {
+      const long double scaled = (long double)distance * weight;
+      if (!(scaled < 0x1p64L)) {
+        return a;
+      }
+      offset = (uint64_t)scaled;
+    }
+  }
+  return increasing == (t > 0.0) ? a + offset : a - offset;
+}
+
+static int64_t cvkm_lerp_signed_result(uint64_t value) {
+  return value <= INT64_MAX ? (int64_t)value : -1 - (int64_t)(UINT64_MAX - value);
+}
+
 #define CVKM_INT_LERP_OPERATION(type, suffix) static type vkm_lerp##suffix(\
   const type a,\
   const type b,\
   const double t\
 ) {\
-  return a + (type)((double)(b - a) * t);\
+  const uint64_t value = cvkm_lerp_integer((uint64_t)a, (uint64_t)b, a < b, t);\
+  return _Generic((type)0,\
+    int8_t: (type)cvkm_lerp_signed_result(value),\
+    int16_t: (type)cvkm_lerp_signed_result(value),\
+    int32_t: (type)cvkm_lerp_signed_result(value),\
+    int64_t: (type)cvkm_lerp_signed_result(value),\
+    default: (type)value\
+  );\
 }
 
 CVKM_INT_LERP_OPERATION(int8_t, b)
@@ -628,209 +607,68 @@ CVKM_INT_LERP_OPERATION(uint32_t, u)
 CVKM_INT_LERP_OPERATION(int64_t, l)
 CVKM_INT_LERP_OPERATION(uint64_t, ul)
 
-#define CVKM_VEC2_INT_LERP_OPERATION(vec_type, scalar_type) static void vkm_##vec_type##_lerp(\
+#define CVKM_LERP_SCALAR_ASSOCIATIONS(qualifier) \
+  qualifier int8_t: vkm_lerpb,\
+  qualifier uint8_t: vkm_lerpub,\
+  qualifier int16_t: vkm_lerps,\
+  qualifier uint16_t: vkm_lerpus,\
+  qualifier int32_t: vkm_lerpi,\
+  qualifier uint32_t: vkm_lerpu,\
+  qualifier int64_t: vkm_lerpl,\
+  qualifier uint64_t: vkm_lerpul,\
+  qualifier float: vkm_lerpf,\
+  qualifier double: vkm_lerp
+
+#define CVKM_LERP_SCALAR(a) _Generic((a), CVKM_LERP_SCALAR_ASSOCIATIONS())
+
+#define CVKM_LERP_COMPONENT(member, a, b, t, type) \
+  CVKM_LERP_SCALAR((type)(a)->member)((a)->member, (b)->member, t),
+
+#define CVKM_VEC_LERP_OPERATION(dim, vec_type, scalar_type, time_type) static void vkm_##vec_type##_lerp(\
   const vkm_##vec_type* a,\
   const vkm_##vec_type* b,\
-  const double t,\
+  const time_type t,\
   vkm_##vec_type* result\
 ) {\
-  *result = (vkm_##vec_type){ {\
-    a->x + (scalar_type)((double)(b->x - a->x) * t),\
-    a->y + (scalar_type)((double)(b->y - a->y) * t),\
-  } };\
+  *result = (vkm_##vec_type){ { CVKM_VECTOR_COMPONENTS_##dim(CVKM_LERP_COMPONENT, a, b, t, scalar_type) } };\
 }
 
-#define CVKM_VEC3_INT_LERP_OPERATION(vec_type, scalar_type) static void vkm_##vec_type##_lerp(\
-  const vkm_##vec_type* a,\
-  const vkm_##vec_type* b,\
-  const double t,\
-  vkm_##vec_type* result\
-) {\
-  *result = (vkm_##vec_type){ {\
-    a->x + (scalar_type)((double)(b->x - a->x) * t),\
-    a->y + (scalar_type)((double)(b->y - a->y) * t),\
-    a->z + (scalar_type)((double)(b->z - a->z) * t),\
-  } };\
-}
+#define CVKM_VEC2_LERP_OPERATION(vec_type, scalar_type) CVKM_VEC_LERP_OPERATION(2, vec_type, scalar_type, scalar_type)
+#define CVKM_VEC2_INT_LERP_OPERATION(vec_type, scalar_type) CVKM_VEC_LERP_OPERATION(2, vec_type, scalar_type, double)
 
-#define CVKM_VEC4_INT_LERP_OPERATION(vec_type, scalar_type) static void vkm_##vec_type##_lerp(\
-  const vkm_##vec_type* a,\
-  const vkm_##vec_type* b,\
-  const double t,\
-  vkm_##vec_type* result\
-) {\
-  *result = (vkm_##vec_type){ {\
-    a->x + (scalar_type)((double)(b->x - a->x) * t),\
-    a->y + (scalar_type)((double)(b->y - a->y) * t),\
-    a->z + (scalar_type)((double)(b->z - a->z) * t),\
-    a->w + (scalar_type)((double)(b->w - a->w) * t),\
-  } };\
-}
+#define CVKM_VEC3_LERP_OPERATION(vec_type, scalar_type) CVKM_VEC_LERP_OPERATION(3, vec_type, scalar_type, scalar_type)
+#define CVKM_VEC3_INT_LERP_OPERATION(vec_type, scalar_type) CVKM_VEC_LERP_OPERATION(3, vec_type, scalar_type, double)
 
-#define CVKM_VEC2_LERP_OPERATION(vec_type, scalar_type) static void vkm_##vec_type##_lerp(\
-  const vkm_##vec_type* a,\
-  const vkm_##vec_type* b,\
-  const scalar_type t,\
-  vkm_##vec_type* result\
-) {\
-  *result = (vkm_##vec_type){ {\
-    a->x + (b->x - a->x) * t,\
-    a->y + (b->y - a->y) * t,\
-  } };\
-}
+#define CVKM_VEC4_LERP_OPERATION(vec_type, scalar_type) CVKM_VEC_LERP_OPERATION(4, vec_type, scalar_type, scalar_type)
+#define CVKM_VEC4_INT_LERP_OPERATION(vec_type, scalar_type) CVKM_VEC_LERP_OPERATION(4, vec_type, scalar_type, double)
 
-#define CVKM_VEC3_LERP_OPERATION(vec_type, scalar_type) static void vkm_##vec_type##_lerp(\
-  const vkm_##vec_type* a,\
-  const vkm_##vec_type* b,\
-  const scalar_type t,\
-  vkm_##vec_type* result\
-) {\
-  *result = (vkm_##vec_type){ {\
-    a->x + (b->x - a->x) * t,\
-    a->y + (b->y - a->y) * t,\
-    a->z + (b->z - a->z) * t,\
-  } };\
-}
+#define CVKM_DEFINE_INTEGER_VECTOR_LERP(vec_type, scalar_type, dim) \
+  CVKM_VEC_LERP_OPERATION(dim, vec_type, scalar_type, double)
 
-#define CVKM_VEC4_LERP_OPERATION(vec_type, scalar_type) static void vkm_##vec_type##_lerp(\
-  const vkm_##vec_type* a,\
-  const vkm_##vec_type* b,\
-  const scalar_type t,\
-  vkm_##vec_type* result\
-) {\
-  *result = (vkm_##vec_type){ {\
-    a->x + (b->x - a->x) * t,\
-    a->y + (b->y - a->y) * t,\
-    a->z + (b->z - a->z) * t,\
-    a->w + (b->w - a->w) * t,\
-  } };\
-}
+#define CVKM_DEFINE_FLOAT_VECTOR_LERP(vec_type, scalar_type, dim) \
+  CVKM_VEC_LERP_OPERATION(dim, vec_type, scalar_type, scalar_type)
 
-CVKM_VEC2_LERP_OPERATION(vec2, float)
-CVKM_VEC2_LERP_OPERATION(dvec2, double)
-CVKM_VEC3_LERP_OPERATION(vec3, float)
-CVKM_VEC3_LERP_OPERATION(dvec3, double)
-CVKM_VEC4_LERP_OPERATION(vec4, float)
-CVKM_VEC4_LERP_OPERATION(dvec4, double)
+#define CVKM_DEFINE_VECTOR_LERPS(dim) \
+  CVKM_INT_VECTOR_TYPES_FOR_DIMENSION(CVKM_DEFINE_INTEGER_VECTOR_LERP, CVKM_NO_SEPARATOR, dim, dim) \
+  CVKM_FLOAT_VECTOR_TYPES_FOR_DIMENSION(CVKM_DEFINE_FLOAT_VECTOR_LERP, CVKM_NO_SEPARATOR, dim, dim)
 
-CVKM_VEC2_INT_LERP_OPERATION(bvec2, int8_t)
-CVKM_VEC2_INT_LERP_OPERATION(ubvec2, uint8_t)
-CVKM_VEC2_INT_LERP_OPERATION(svec2, int16_t)
-CVKM_VEC2_INT_LERP_OPERATION(usvec2, uint16_t)
-CVKM_VEC2_INT_LERP_OPERATION(ivec2, int32_t)
-CVKM_VEC2_INT_LERP_OPERATION(uvec2, uint32_t)
-CVKM_VEC2_INT_LERP_OPERATION(lvec2, int64_t)
-CVKM_VEC2_INT_LERP_OPERATION(ulvec2, uint64_t)
-
-CVKM_VEC3_INT_LERP_OPERATION(bvec3, int8_t)
-CVKM_VEC3_INT_LERP_OPERATION(ubvec3, uint8_t)
-CVKM_VEC3_INT_LERP_OPERATION(svec3, int16_t)
-CVKM_VEC3_INT_LERP_OPERATION(usvec3, uint16_t)
-CVKM_VEC3_INT_LERP_OPERATION(ivec3, int32_t)
-CVKM_VEC3_INT_LERP_OPERATION(uvec3, uint32_t)
-CVKM_VEC3_INT_LERP_OPERATION(lvec3, int64_t)
-CVKM_VEC3_INT_LERP_OPERATION(ulvec3, uint64_t)
-
-CVKM_VEC4_INT_LERP_OPERATION(bvec4, int8_t)
-CVKM_VEC4_INT_LERP_OPERATION(ubvec4, uint8_t)
-CVKM_VEC4_INT_LERP_OPERATION(svec4, int16_t)
-CVKM_VEC4_INT_LERP_OPERATION(usvec4, uint16_t)
-CVKM_VEC4_INT_LERP_OPERATION(ivec4, int32_t)
-CVKM_VEC4_INT_LERP_OPERATION(uvec4, uint32_t)
-CVKM_VEC4_INT_LERP_OPERATION(lvec4, int64_t)
-CVKM_VEC4_INT_LERP_OPERATION(ulvec4, uint64_t)
+CVKM_DEFINE_VECTOR_LERPS(2)
+CVKM_DEFINE_VECTOR_LERPS(3)
+CVKM_DEFINE_VECTOR_LERPS(4)
 
 #define vkm_lerp(a, ...) _Generic(a,\
-  int8_t: vkm_lerpb,\
-  uint8_t: vkm_lerpub,\
-  int16_t: vkm_lerps,\
-  uint16_t: vkm_lerpus,\
-  int32_t: vkm_lerpi,\
-  uint32_t: vkm_lerpu,\
-  int64_t: vkm_lerpl,\
-  uint64_t: vkm_lerpul,\
-  float: vkm_lerpf,\
-  double: vkm_lerp,\
-  vkm_bvec2*: vkm_bvec2_lerp,\
-  vkm_ubvec2*: vkm_ubvec2_lerp,\
-  vkm_svec2*: vkm_svec2_lerp,\
-  vkm_usvec2*: vkm_usvec2_lerp,\
-  vkm_ivec2*: vkm_ivec2_lerp,\
-  vkm_uvec2*: vkm_uvec2_lerp,\
-  vkm_lvec2*: vkm_lvec2_lerp,\
-  vkm_ulvec2*: vkm_ulvec2_lerp,\
-  vkm_vec2*: vkm_vec2_lerp,\
-  vkm_dvec2*: vkm_dvec2_lerp,\
-  vkm_bvec3*: vkm_bvec3_lerp,\
-  vkm_ubvec3*: vkm_ubvec3_lerp,\
-  vkm_svec3*: vkm_svec3_lerp,\
-  vkm_usvec3*: vkm_usvec3_lerp,\
-  vkm_ivec3*: vkm_ivec3_lerp,\
-  vkm_uvec3*: vkm_uvec3_lerp,\
-  vkm_lvec3*: vkm_lvec3_lerp,\
-  vkm_ulvec3*: vkm_ulvec3_lerp,\
-  vkm_vec3*: vkm_vec3_lerp,\
-  vkm_dvec3*: vkm_dvec3_lerp,\
-  vkm_bvec4*: vkm_bvec4_lerp,\
-  vkm_ubvec4*: vkm_ubvec4_lerp,\
-  vkm_svec4*: vkm_svec4_lerp,\
-  vkm_usvec4*: vkm_usvec4_lerp,\
-  vkm_ivec4*: vkm_ivec4_lerp,\
-  vkm_uvec4*: vkm_uvec4_lerp,\
-  vkm_lvec4*: vkm_lvec4_lerp,\
-  vkm_ulvec4*: vkm_ulvec4_lerp,\
-  vkm_vec4*: vkm_vec4_lerp,\
-  vkm_dvec4*: vkm_dvec4_lerp,\
-  const int8_t: vkm_lerpb,\
-  const uint8_t: vkm_lerpub,\
-  const int16_t: vkm_lerps,\
-  const uint16_t: vkm_lerpus,\
-  const int32_t: vkm_lerpi,\
-  const uint32_t: vkm_lerpu,\
-  const int64_t: vkm_lerpl,\
-  const uint64_t: vkm_lerpul,\
-  const float: vkm_lerpf,\
-  const double: vkm_lerp,\
-  const vkm_bvec2*: vkm_bvec2_lerp,\
-  const vkm_ubvec2*: vkm_ubvec2_lerp,\
-  const vkm_svec2*: vkm_svec2_lerp,\
-  const vkm_usvec2*: vkm_usvec2_lerp,\
-  const vkm_ivec2*: vkm_ivec2_lerp,\
-  const vkm_uvec2*: vkm_uvec2_lerp,\
-  const vkm_lvec2*: vkm_lvec2_lerp,\
-  const vkm_ulvec2*: vkm_ulvec2_lerp,\
-  const vkm_vec2*: vkm_vec2_lerp,\
-  const vkm_dvec2*: vkm_dvec2_lerp,\
-  const vkm_bvec3*: vkm_bvec3_lerp,\
-  const vkm_ubvec3*: vkm_ubvec3_lerp,\
-  const vkm_svec3*: vkm_svec3_lerp,\
-  const vkm_usvec3*: vkm_usvec3_lerp,\
-  const vkm_ivec3*: vkm_ivec3_lerp,\
-  const vkm_uvec3*: vkm_uvec3_lerp,\
-  const vkm_lvec3*: vkm_lvec3_lerp,\
-  const vkm_ulvec3*: vkm_ulvec3_lerp,\
-  const vkm_vec3*: vkm_vec3_lerp,\
-  const vkm_dvec3*: vkm_dvec3_lerp,\
-  const vkm_bvec4*: vkm_bvec4_lerp,\
-  const vkm_ubvec4*: vkm_ubvec4_lerp,\
-  const vkm_svec4*: vkm_svec4_lerp,\
-  const vkm_usvec4*: vkm_usvec4_lerp,\
-  const vkm_ivec4*: vkm_ivec4_lerp,\
-  const vkm_uvec4*: vkm_uvec4_lerp,\
-  const vkm_lvec4*: vkm_lvec4_lerp,\
-  const vkm_ulvec4*: vkm_ulvec4_lerp,\
-  const vkm_vec4*: vkm_vec4_lerp,\
-  const vkm_dvec4*: vkm_dvec4_lerp\
+  CVKM_LERP_SCALAR_ASSOCIATIONS(),\
+  CVKM_LERP_SCALAR_ASSOCIATIONS(const),\
+  CVKM_VECTOR_TYPES(CVKM_VECTOR_INPUT_ASSOC, CVKM_COMMA, lerp)\
 )(a, __VA_ARGS__)
 
 static void vkm_quat_mul(const vkm_quat* p, const vkm_quat* q, vkm_quat* result) {
-  const vkm_quat p_copy = *p;
-  const vkm_quat q_copy = *q;
-
-  result->x = p_copy.w * q_copy.x + p_copy.x * q_copy.w + p_copy.y * q_copy.z - p_copy.z * q_copy.y;
-  result->y = p_copy.w * q_copy.y - p_copy.x * q_copy.z + p_copy.y * q_copy.w + p_copy.z * q_copy.x;
-  result->z = p_copy.w * q_copy.z + p_copy.x * q_copy.y - p_copy.y * q_copy.x + p_copy.z * q_copy.w;
-  result->w = p_copy.w * q_copy.w - p_copy.x * q_copy.x - p_copy.y * q_copy.y - p_copy.z * q_copy.z;
+  *result = (vkm_quat){ {
+    p->w * q->x + p->x * q->w + p->y * q->z - p->z * q->y,
+    p->w * q->y - p->x * q->z + p->y * q->w + p->z * q->x,
+    p->w * q->z + p->x * q->y - p->y * q->x + p->z * q->w,
+    p->w * q->w - p->x * q->x - p->y * q->y - p->z * q->z,
+  } };
 }
 
 #define CVKM_BASIC_OPERATIONS(vec_type, scalar_type, operation, b) vkm_##vec_type*: _Generic(b,\
@@ -842,178 +680,27 @@ static void vkm_quat_mul(const vkm_quat* p, const vkm_quat* q, vkm_quat* result)
 )
 
 #define vkm_add(a, b, result) _Generic(result,\
-  CVKM_BASIC_OPERATIONS(bvec2, int8_t, add, b),\
-  CVKM_BASIC_OPERATIONS(ubvec2, uint8_t, add, b),\
-  CVKM_BASIC_OPERATIONS(svec2, int16_t, add, b),\
-  CVKM_BASIC_OPERATIONS(usvec2, uint16_t, add, b),\
-  CVKM_BASIC_OPERATIONS(ivec2, int32_t, add, b),\
-  CVKM_BASIC_OPERATIONS(uvec2, uint32_t, add, b),\
-  CVKM_BASIC_OPERATIONS(lvec2, int64_t, add, b),\
-  CVKM_BASIC_OPERATIONS(ulvec2, uint64_t, add, b),\
-  CVKM_BASIC_OPERATIONS(vec2, float, add, b),\
-  CVKM_BASIC_OPERATIONS(dvec2, double, add, b),\
-  CVKM_BASIC_OPERATIONS(bvec3, int8_t, add, b),\
-  CVKM_BASIC_OPERATIONS(ubvec3, uint8_t, add, b),\
-  CVKM_BASIC_OPERATIONS(svec3, int16_t, add, b),\
-  CVKM_BASIC_OPERATIONS(usvec3, uint16_t, add, b),\
-  CVKM_BASIC_OPERATIONS(ivec3, int32_t, add, b),\
-  CVKM_BASIC_OPERATIONS(uvec3, uint32_t, add, b),\
-  CVKM_BASIC_OPERATIONS(lvec3, int64_t, add, b),\
-  CVKM_BASIC_OPERATIONS(ulvec3, uint64_t, add, b),\
-  CVKM_BASIC_OPERATIONS(vec3, float, add, b),\
-  CVKM_BASIC_OPERATIONS(dvec3, double, add, b),\
-  CVKM_BASIC_OPERATIONS(bvec4, int8_t, add, b),\
-  CVKM_BASIC_OPERATIONS(ubvec4, uint8_t, add, b),\
-  CVKM_BASIC_OPERATIONS(svec4, int16_t, add, b),\
-  CVKM_BASIC_OPERATIONS(usvec4, uint16_t, add, b),\
-  CVKM_BASIC_OPERATIONS(ivec4, int32_t, add, b),\
-  CVKM_BASIC_OPERATIONS(uvec4, uint32_t, add, b),\
-  CVKM_BASIC_OPERATIONS(lvec4, int64_t, add, b),\
-  CVKM_BASIC_OPERATIONS(ulvec4, uint64_t, add, b),\
-  CVKM_BASIC_OPERATIONS(vec4, float, add, b),\
-  CVKM_BASIC_OPERATIONS(dvec4, double, add, b)\
+  CVKM_VECTOR_TYPES(CVKM_BASIC_OPERATIONS, CVKM_COMMA, add, b)\
 )(a, b, result)
 
 #define vkm_sub(a, b, result) _Generic(result,\
-  CVKM_BASIC_OPERATIONS(bvec2, int8_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(ubvec2, uint8_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(svec2, int16_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(usvec2, uint16_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(ivec2, int32_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(uvec2, uint32_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(lvec2, int64_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(ulvec2, uint64_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(vec2, float, sub, b),\
-  CVKM_BASIC_OPERATIONS(dvec2, double, sub, b),\
-  CVKM_BASIC_OPERATIONS(bvec3, int8_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(ubvec3, uint8_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(svec3, int16_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(usvec3, uint16_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(ivec3, int32_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(uvec3, uint32_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(lvec3, int64_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(ulvec3, uint64_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(vec3, float, sub, b),\
-  CVKM_BASIC_OPERATIONS(dvec3, double, sub, b),\
-  CVKM_BASIC_OPERATIONS(bvec4, int8_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(ubvec4, uint8_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(svec4, int16_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(usvec4, uint16_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(ivec4, int32_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(uvec4, uint32_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(lvec4, int64_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(ulvec4, uint64_t, sub, b),\
-  CVKM_BASIC_OPERATIONS(vec4, float, sub, b),\
-  CVKM_BASIC_OPERATIONS(dvec4, double, sub, b)\
+  CVKM_VECTOR_TYPES(CVKM_BASIC_OPERATIONS, CVKM_COMMA, sub, b)\
 )(a, b, result)
 
 #define vkm_mul(a, b, result) _Generic(result,\
-  CVKM_BASIC_OPERATIONS(bvec2, int8_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(ubvec2, uint8_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(svec2, int16_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(usvec2, uint16_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(ivec2, int32_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(uvec2, uint32_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(lvec2, int64_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(ulvec2, uint64_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(vec2, float, mul, b),\
-  CVKM_BASIC_OPERATIONS(dvec2, double, mul, b),\
-  CVKM_BASIC_OPERATIONS(bvec3, int8_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(ubvec3, uint8_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(svec3, int16_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(usvec3, uint16_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(ivec3, int32_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(uvec3, uint32_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(lvec3, int64_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(ulvec3, uint64_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(vec3, float, mul, b),\
-  CVKM_BASIC_OPERATIONS(dvec3, double, mul, b),\
-  CVKM_BASIC_OPERATIONS(bvec4, int8_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(ubvec4, uint8_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(svec4, int16_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(usvec4, uint16_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(ivec4, int32_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(uvec4, uint32_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(lvec4, int64_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(ulvec4, uint64_t, mul, b),\
-  CVKM_BASIC_OPERATIONS(vec4, float, mul, b),\
-  CVKM_BASIC_OPERATIONS(dvec4, double, mul, b),\
+  CVKM_VECTOR_TYPES(CVKM_BASIC_OPERATIONS, CVKM_COMMA, mul, b),\
   vkm_mat4*: vkm_mat4_mul,\
   vkm_quat*: vkm_quat_mul\
 )(a, b, result)
 
 #define vkm_div(a, b, result) _Generic(result,\
-  CVKM_BASIC_OPERATIONS(bvec2, int8_t, div, b),\
-  CVKM_BASIC_OPERATIONS(ubvec2, uint8_t, div, b),\
-  CVKM_BASIC_OPERATIONS(svec2, int16_t, div, b),\
-  CVKM_BASIC_OPERATIONS(usvec2, uint16_t, div, b),\
-  CVKM_BASIC_OPERATIONS(ivec2, int32_t, div, b),\
-  CVKM_BASIC_OPERATIONS(uvec2, uint32_t, div, b),\
-  CVKM_BASIC_OPERATIONS(lvec2, int64_t, div, b),\
-  CVKM_BASIC_OPERATIONS(ulvec2, uint64_t, div, b),\
-  CVKM_BASIC_OPERATIONS(vec2, float, div, b),\
-  CVKM_BASIC_OPERATIONS(dvec2, double, div, b),\
-  CVKM_BASIC_OPERATIONS(bvec3, int8_t, div, b),\
-  CVKM_BASIC_OPERATIONS(ubvec3, uint8_t, div, b),\
-  CVKM_BASIC_OPERATIONS(svec3, int16_t, div, b),\
-  CVKM_BASIC_OPERATIONS(usvec3, uint16_t, div, b),\
-  CVKM_BASIC_OPERATIONS(ivec3, int32_t, div, b),\
-  CVKM_BASIC_OPERATIONS(uvec3, uint32_t, div, b),\
-  CVKM_BASIC_OPERATIONS(lvec3, int64_t, div, b),\
-  CVKM_BASIC_OPERATIONS(ulvec3, uint64_t, div, b),\
-  CVKM_BASIC_OPERATIONS(vec3, float, div, b),\
-  CVKM_BASIC_OPERATIONS(dvec3, double, div, b),\
-  CVKM_BASIC_OPERATIONS(bvec4, int8_t, div, b),\
-  CVKM_BASIC_OPERATIONS(ubvec4, uint8_t, div, b),\
-  CVKM_BASIC_OPERATIONS(svec4, int16_t, div, b),\
-  CVKM_BASIC_OPERATIONS(usvec4, uint16_t, div, b),\
-  CVKM_BASIC_OPERATIONS(ivec4, int32_t, div, b),\
-  CVKM_BASIC_OPERATIONS(uvec4, uint32_t, div, b),\
-  CVKM_BASIC_OPERATIONS(lvec4, int64_t, div, b),\
-  CVKM_BASIC_OPERATIONS(ulvec4, uint64_t, div, b),\
-  CVKM_BASIC_OPERATIONS(vec4, float, div, b),\
-  CVKM_BASIC_OPERATIONS(dvec4, double, div, b)\
+  CVKM_VECTOR_TYPES(CVKM_BASIC_OPERATIONS, CVKM_COMMA, div, b)\
 )(a, b, result)
 
-#define CVKM_MULADD_OPERATIONS(vector_type, scalar_type, b) vkm_##vector_type*: _Generic(b,\
-  vkm_##vector_type*: vkm_##vector_type##_muladd,\
-  const vkm_##vector_type*: vkm_##vector_type##_muladd,\
-  scalar_type: vkm_##vector_type##_muladd_scalar,\
-  const scalar_type: vkm_##vector_type##_muladd_scalar,\
-  default: ((void)0)\
-)
+#define CVKM_MULADD_OPERATIONS(vector_type, scalar_type, b) CVKM_BASIC_OPERATIONS(vector_type, scalar_type, muladd, b)
 
 #define vkm_muladd(a, b, result) _Generic(result,\
-  CVKM_MULADD_OPERATIONS(bvec2, int8_t, b),\
-  CVKM_MULADD_OPERATIONS(ubvec2, uint8_t, b),\
-  CVKM_MULADD_OPERATIONS(svec2, int16_t, b),\
-  CVKM_MULADD_OPERATIONS(usvec2, uint16_t, b),\
-  CVKM_MULADD_OPERATIONS(ivec2, int32_t, b),\
-  CVKM_MULADD_OPERATIONS(uvec2, uint32_t, b),\
-  CVKM_MULADD_OPERATIONS(lvec2, int64_t, b),\
-  CVKM_MULADD_OPERATIONS(ulvec2, uint64_t, b),\
-  CVKM_MULADD_OPERATIONS(vec2, float, b),\
-  CVKM_MULADD_OPERATIONS(dvec2, double, b),\
-  CVKM_MULADD_OPERATIONS(bvec3, int8_t, b),\
-  CVKM_MULADD_OPERATIONS(ubvec3, uint8_t, b),\
-  CVKM_MULADD_OPERATIONS(svec3, int16_t, b),\
-  CVKM_MULADD_OPERATIONS(usvec3, uint16_t, b),\
-  CVKM_MULADD_OPERATIONS(ivec3, int32_t, b),\
-  CVKM_MULADD_OPERATIONS(uvec3, uint32_t, b),\
-  CVKM_MULADD_OPERATIONS(lvec3, int64_t, b),\
-  CVKM_MULADD_OPERATIONS(ulvec3, uint64_t, b),\
-  CVKM_MULADD_OPERATIONS(vec3, float, b),\
-  CVKM_MULADD_OPERATIONS(dvec3, double, b),\
-  CVKM_MULADD_OPERATIONS(bvec4, int8_t, b),\
-  CVKM_MULADD_OPERATIONS(ubvec4, uint8_t, b),\
-  CVKM_MULADD_OPERATIONS(svec4, int16_t, b),\
-  CVKM_MULADD_OPERATIONS(usvec4, uint16_t, b),\
-  CVKM_MULADD_OPERATIONS(ivec4, int32_t, b),\
-  CVKM_MULADD_OPERATIONS(uvec4, uint32_t, b),\
-  CVKM_MULADD_OPERATIONS(lvec4, int64_t, b),\
-  CVKM_MULADD_OPERATIONS(ulvec4, uint64_t, b),\
-  CVKM_MULADD_OPERATIONS(vec4, float, b),\
-  CVKM_MULADD_OPERATIONS(dvec4, double, b)\
+  CVKM_VECTOR_TYPES(CVKM_MULADD_OPERATIONS, CVKM_COMMA, b)\
 )(a, b, result)
 
 #define CVKM_SCALAR_OPERATION(operation, type, suffix) static type vkm_##operation##suffix(const type x) {\
@@ -1039,29 +726,19 @@ static double vkm_inverse_sqrtd(const double x) {
   return a < b ? a : b;\
 }
 
-#define CVKM_VEC2_MIN_OPERATION(type) static void type##_min(const type* a, const type* b, type* result) {\
-  *result = (type){ {\
-    a->x < b->x ? a->x : b->x,\
-    a->y < b->y ? a->y : b->y,\
-  } };\
+#define CVKM_EXTREMUM_COMPONENT(member, a, b, operator) \
+  (a)->member operator (b)->member ? (a)->member : (b)->member,
+
+#define CVKM_VEC_EXTREMUM_OPERATION(dim, type, operation, operator) \
+static void type##_##operation(const type* a, const type* b, type* result) {\
+  *result = (type){ { CVKM_VECTOR_COMPONENTS_##dim(CVKM_EXTREMUM_COMPONENT, a, b, operator) } };\
 }
 
-#define CVKM_VEC3_MIN_OPERATION(type) static void type##_min(const type* a, const type* b, type* result) {\
-  *result = (type){ {\
-    a->x < b->x ? a->x : b->x,\
-    a->y < b->y ? a->y : b->y,\
-    a->z < b->z ? a->z : b->z,\
-  } };\
-}
+#define CVKM_VEC2_MIN_OPERATION(type) CVKM_VEC_EXTREMUM_OPERATION(2, type, min, <)
 
-#define CVKM_VEC4_MIN_OPERATION(type) static void type##_min(const type* a, const type* b, type* result) {\
-  *result = (type){ {\
-    a->x < b->x ? a->x : b->x,\
-    a->y < b->y ? a->y : b->y,\
-    a->z < b->z ? a->z : b->z,\
-    a->w < b->w ? a->w : b->w,\
-  } };\
-}
+#define CVKM_VEC3_MIN_OPERATION(type) CVKM_VEC_EXTREMUM_OPERATION(3, type, min, <)
+
+#define CVKM_VEC4_MIN_OPERATION(type) CVKM_VEC_EXTREMUM_OPERATION(4, type, min, <)
 
 #define CVKM_VEC2_SCALAR_MIN_OPERATION(type, scalar_type) static scalar_type type##_scalar_min(const type* vec) {\
   return vec->x < vec->y ? vec->x : vec->y;\
@@ -1082,29 +759,11 @@ static double vkm_inverse_sqrtd(const double x) {
   return a > b ? a : b;\
 }
 
-#define CVKM_VEC2_MAX_OPERATION(type) static void type##_max(const type* a, const type* b, type* result) {\
-  *result = (type){ {\
-    a->x > b->x ? a->x : b->x,\
-    a->y > b->y ? a->y : b->y,\
-  } };\
-}
+#define CVKM_VEC2_MAX_OPERATION(type) CVKM_VEC_EXTREMUM_OPERATION(2, type, max, >)
 
-#define CVKM_VEC3_MAX_OPERATION(type) static void type##_max(const type* a, const type* b, type* result) {\
-  *result = (type){ {\
-    a->x > b->x ? a->x : b->x,\
-    a->y > b->y ? a->y : b->y,\
-    a->z > b->z ? a->z : b->z,\
-  } };\
-}
+#define CVKM_VEC3_MAX_OPERATION(type) CVKM_VEC_EXTREMUM_OPERATION(3, type, max, >)
 
-#define CVKM_VEC4_MAX_OPERATION(type) static void type##_max(const type* a, const type* b, type* result) {\
-  *result = (type){ {\
-    a->x > b->x ? a->x : b->x,\
-    a->y > b->y ? a->y : b->y,\
-    a->z > b->z ? a->z : b->z,\
-    a->w > b->w ? a->w : b->w,\
-  } };\
-}
+#define CVKM_VEC4_MAX_OPERATION(type) CVKM_VEC_EXTREMUM_OPERATION(4, type, max, >)
 
 #define CVKM_VEC2_SCALAR_MAX_OPERATION(type, scalar_type) static scalar_type type##_scalar_max(const type* vec) {\
   return vec->x > vec->y ? vec->x : vec->y;\
@@ -1129,9 +788,14 @@ static double vkm_inverse_sqrtd(const double x) {
   return vkm_min##suffix(vkm_max##suffix(value, min), max);\
 }\
 
-#define CVKM_INTEGER_ABS_OPERATION(type, bits, suffix) static type vkm_abs##suffix(const type x) {\
-  return ((x >> (bits)) ^ x) - 1;\
+// The unsigned magnitude sets bit `bits` only for the minimum signed input.
+#define CVKM_INTEGER_ABS_IMPL(type, bits, suffix, unsigned_type) static type vkm_abs##suffix(const type x) {\
+  const unsigned_type sign_mask = (unsigned_type)0 - (unsigned_type)(x < 0);\
+  const unsigned_type magnitude = ((unsigned_type)x ^ sign_mask) - sign_mask;\
+  return (type)(magnitude - (magnitude >> (bits)));\
 }
+
+#define CVKM_INTEGER_ABS_OPERATION(type, bits, suffix) CVKM_INTEGER_ABS_IMPL(type, bits, suffix, uint64_t)
 
 CVKM_SCALAR_OPERATION(sin, int8_t, b)
 CVKM_SCALAR_OPERATION(sin, uint8_t, ub)
@@ -1225,74 +889,6 @@ CVKM_MIN_OPERATION(uint64_t, ul)
 CVKM_MIN_OPERATION(float, f)
 CVKM_MIN_OPERATION(double,)
 
-CVKM_VEC2_MIN_OPERATION(vkm_bvec2)
-CVKM_VEC2_MIN_OPERATION(vkm_ubvec2)
-CVKM_VEC2_MIN_OPERATION(vkm_svec2)
-CVKM_VEC2_MIN_OPERATION(vkm_usvec2)
-CVKM_VEC2_MIN_OPERATION(vkm_ivec2)
-CVKM_VEC2_MIN_OPERATION(vkm_uvec2)
-CVKM_VEC2_MIN_OPERATION(vkm_lvec2)
-CVKM_VEC2_MIN_OPERATION(vkm_ulvec2)
-CVKM_VEC2_MIN_OPERATION(vkm_vec2)
-CVKM_VEC2_MIN_OPERATION(vkm_dvec2)
-
-CVKM_VEC2_SCALAR_MIN_OPERATION(vkm_bvec2, int8_t)
-CVKM_VEC2_SCALAR_MIN_OPERATION(vkm_ubvec2, uint8_t)
-CVKM_VEC2_SCALAR_MIN_OPERATION(vkm_svec2, int16_t)
-CVKM_VEC2_SCALAR_MIN_OPERATION(vkm_usvec2, uint16_t)
-CVKM_VEC2_SCALAR_MIN_OPERATION(vkm_ivec2, int32_t)
-CVKM_VEC2_SCALAR_MIN_OPERATION(vkm_uvec2, uint32_t)
-CVKM_VEC2_SCALAR_MIN_OPERATION(vkm_lvec2, int64_t)
-CVKM_VEC2_SCALAR_MIN_OPERATION(vkm_ulvec2, uint64_t)
-CVKM_VEC2_SCALAR_MIN_OPERATION(vkm_vec2, float)
-CVKM_VEC2_SCALAR_MIN_OPERATION(vkm_dvec2, double)
-
-CVKM_VEC3_MIN_OPERATION(vkm_bvec3)
-CVKM_VEC3_MIN_OPERATION(vkm_ubvec3)
-CVKM_VEC3_MIN_OPERATION(vkm_svec3)
-CVKM_VEC3_MIN_OPERATION(vkm_usvec3)
-CVKM_VEC3_MIN_OPERATION(vkm_ivec3)
-CVKM_VEC3_MIN_OPERATION(vkm_uvec3)
-CVKM_VEC3_MIN_OPERATION(vkm_lvec3)
-CVKM_VEC3_MIN_OPERATION(vkm_ulvec3)
-CVKM_VEC3_MIN_OPERATION(vkm_vec3)
-CVKM_VEC3_MIN_OPERATION(vkm_dvec3)
-
-CVKM_VEC3_SCALAR_MIN_OPERATION(vkm_bvec3, int8_t)
-CVKM_VEC3_SCALAR_MIN_OPERATION(vkm_ubvec3, uint8_t)
-CVKM_VEC3_SCALAR_MIN_OPERATION(vkm_svec3, int16_t)
-CVKM_VEC3_SCALAR_MIN_OPERATION(vkm_usvec3, uint16_t)
-CVKM_VEC3_SCALAR_MIN_OPERATION(vkm_ivec3, int32_t)
-CVKM_VEC3_SCALAR_MIN_OPERATION(vkm_uvec3, uint32_t)
-CVKM_VEC3_SCALAR_MIN_OPERATION(vkm_lvec3, int64_t)
-CVKM_VEC3_SCALAR_MIN_OPERATION(vkm_ulvec3, uint64_t)
-CVKM_VEC3_SCALAR_MIN_OPERATION(vkm_vec3, float)
-CVKM_VEC3_SCALAR_MIN_OPERATION(vkm_dvec3, double)
-
-CVKM_VEC4_MIN_OPERATION(vkm_bvec4)
-CVKM_VEC4_MIN_OPERATION(vkm_ubvec4)
-CVKM_VEC4_MIN_OPERATION(vkm_svec4)
-CVKM_VEC4_MIN_OPERATION(vkm_usvec4)
-CVKM_VEC4_MIN_OPERATION(vkm_ivec4)
-CVKM_VEC4_MIN_OPERATION(vkm_uvec4)
-CVKM_VEC4_MIN_OPERATION(vkm_lvec4)
-CVKM_VEC4_MIN_OPERATION(vkm_ulvec4)
-CVKM_VEC4_MIN_OPERATION(vkm_vec4)
-CVKM_VEC4_MIN_OPERATION(vkm_dvec4)
-CVKM_VEC4_MIN_OPERATION(vkm_quat)
-
-CVKM_VEC4_SCALAR_MIN_OPERATION(vkm_bvec4, int8_t)
-CVKM_VEC4_SCALAR_MIN_OPERATION(vkm_ubvec4, uint8_t)
-CVKM_VEC4_SCALAR_MIN_OPERATION(vkm_svec4, int16_t)
-CVKM_VEC4_SCALAR_MIN_OPERATION(vkm_usvec4, uint16_t)
-CVKM_VEC4_SCALAR_MIN_OPERATION(vkm_ivec4, int32_t)
-CVKM_VEC4_SCALAR_MIN_OPERATION(vkm_uvec4, uint32_t)
-CVKM_VEC4_SCALAR_MIN_OPERATION(vkm_lvec4, int64_t)
-CVKM_VEC4_SCALAR_MIN_OPERATION(vkm_ulvec4, uint64_t)
-CVKM_VEC4_SCALAR_MIN_OPERATION(vkm_vec4, float)
-CVKM_VEC4_SCALAR_MIN_OPERATION(vkm_dvec4, double)
-CVKM_VEC4_SCALAR_MIN_OPERATION(vkm_quat, float)
-
 CVKM_MAX_OPERATION(int8_t, b)
 CVKM_MAX_OPERATION(uint8_t, ub)
 CVKM_MAX_OPERATION(int16_t, s)
@@ -1304,73 +900,16 @@ CVKM_MAX_OPERATION(uint64_t, ul)
 CVKM_MAX_OPERATION(float, f)
 CVKM_MAX_OPERATION(double,)
 
-CVKM_VEC2_MAX_OPERATION(vkm_bvec2)
-CVKM_VEC2_MAX_OPERATION(vkm_ubvec2)
-CVKM_VEC2_MAX_OPERATION(vkm_svec2)
-CVKM_VEC2_MAX_OPERATION(vkm_usvec2)
-CVKM_VEC2_MAX_OPERATION(vkm_ivec2)
-CVKM_VEC2_MAX_OPERATION(vkm_uvec2)
-CVKM_VEC2_MAX_OPERATION(vkm_lvec2)
-CVKM_VEC2_MAX_OPERATION(vkm_ulvec2)
-CVKM_VEC2_MAX_OPERATION(vkm_vec2)
-CVKM_VEC2_MAX_OPERATION(vkm_dvec2)
+#define CVKM_DEFINE_VECTOR_EXTREMA(vec_type, scalar_type, dim) \
+  CVKM_VEC##dim##_MIN_OPERATION(vkm_##vec_type) \
+  CVKM_VEC##dim##_MAX_OPERATION(vkm_##vec_type) \
+  CVKM_VEC##dim##_SCALAR_MIN_OPERATION(vkm_##vec_type, scalar_type) \
+  CVKM_VEC##dim##_SCALAR_MAX_OPERATION(vkm_##vec_type, scalar_type)
 
-CVKM_VEC2_SCALAR_MAX_OPERATION(vkm_bvec2, int8_t)
-CVKM_VEC2_SCALAR_MAX_OPERATION(vkm_ubvec2, uint8_t)
-CVKM_VEC2_SCALAR_MAX_OPERATION(vkm_svec2, int16_t)
-CVKM_VEC2_SCALAR_MAX_OPERATION(vkm_usvec2, uint16_t)
-CVKM_VEC2_SCALAR_MAX_OPERATION(vkm_ivec2, int32_t)
-CVKM_VEC2_SCALAR_MAX_OPERATION(vkm_uvec2, uint32_t)
-CVKM_VEC2_SCALAR_MAX_OPERATION(vkm_lvec2, int64_t)
-CVKM_VEC2_SCALAR_MAX_OPERATION(vkm_ulvec2, uint64_t)
-CVKM_VEC2_SCALAR_MAX_OPERATION(vkm_vec2, float)
-CVKM_VEC2_SCALAR_MAX_OPERATION(vkm_dvec2, double)
-
-CVKM_VEC3_MAX_OPERATION(vkm_bvec3)
-CVKM_VEC3_MAX_OPERATION(vkm_ubvec3)
-CVKM_VEC3_MAX_OPERATION(vkm_svec3)
-CVKM_VEC3_MAX_OPERATION(vkm_usvec3)
-CVKM_VEC3_MAX_OPERATION(vkm_ivec3)
-CVKM_VEC3_MAX_OPERATION(vkm_uvec3)
-CVKM_VEC3_MAX_OPERATION(vkm_lvec3)
-CVKM_VEC3_MAX_OPERATION(vkm_ulvec3)
-CVKM_VEC3_MAX_OPERATION(vkm_vec3)
-CVKM_VEC3_MAX_OPERATION(vkm_dvec3)
-
-CVKM_VEC3_SCALAR_MAX_OPERATION(vkm_bvec3, int8_t)
-CVKM_VEC3_SCALAR_MAX_OPERATION(vkm_ubvec3, uint8_t)
-CVKM_VEC3_SCALAR_MAX_OPERATION(vkm_svec3, int16_t)
-CVKM_VEC3_SCALAR_MAX_OPERATION(vkm_usvec3, uint16_t)
-CVKM_VEC3_SCALAR_MAX_OPERATION(vkm_ivec3, int32_t)
-CVKM_VEC3_SCALAR_MAX_OPERATION(vkm_uvec3, uint32_t)
-CVKM_VEC3_SCALAR_MAX_OPERATION(vkm_lvec3, int64_t)
-CVKM_VEC3_SCALAR_MAX_OPERATION(vkm_ulvec3, uint64_t)
-CVKM_VEC3_SCALAR_MAX_OPERATION(vkm_vec3, float)
-CVKM_VEC3_SCALAR_MAX_OPERATION(vkm_dvec3, double)
-
-CVKM_VEC4_MAX_OPERATION(vkm_bvec4)
-CVKM_VEC4_MAX_OPERATION(vkm_ubvec4)
-CVKM_VEC4_MAX_OPERATION(vkm_svec4)
-CVKM_VEC4_MAX_OPERATION(vkm_usvec4)
-CVKM_VEC4_MAX_OPERATION(vkm_ivec4)
-CVKM_VEC4_MAX_OPERATION(vkm_uvec4)
-CVKM_VEC4_MAX_OPERATION(vkm_lvec4)
-CVKM_VEC4_MAX_OPERATION(vkm_ulvec4)
-CVKM_VEC4_MAX_OPERATION(vkm_vec4)
-CVKM_VEC4_MAX_OPERATION(vkm_dvec4)
-CVKM_VEC4_MAX_OPERATION(vkm_quat)
-
-CVKM_VEC4_SCALAR_MAX_OPERATION(vkm_bvec4, int8_t)
-CVKM_VEC4_SCALAR_MAX_OPERATION(vkm_ubvec4, uint8_t)
-CVKM_VEC4_SCALAR_MAX_OPERATION(vkm_svec4, int16_t)
-CVKM_VEC4_SCALAR_MAX_OPERATION(vkm_usvec4, uint16_t)
-CVKM_VEC4_SCALAR_MAX_OPERATION(vkm_ivec4, int32_t)
-CVKM_VEC4_SCALAR_MAX_OPERATION(vkm_uvec4, uint32_t)
-CVKM_VEC4_SCALAR_MAX_OPERATION(vkm_lvec4, int64_t)
-CVKM_VEC4_SCALAR_MAX_OPERATION(vkm_ulvec4, uint64_t)
-CVKM_VEC4_SCALAR_MAX_OPERATION(vkm_vec4, float)
-CVKM_VEC4_SCALAR_MAX_OPERATION(vkm_dvec4, double)
-CVKM_VEC4_SCALAR_MAX_OPERATION(vkm_quat, float)
+CVKM_VECTOR_TYPES_FOR_DIMENSION(CVKM_DEFINE_VECTOR_EXTREMA, CVKM_NO_SEPARATOR, 2, 2)
+CVKM_VECTOR_TYPES_FOR_DIMENSION(CVKM_DEFINE_VECTOR_EXTREMA, CVKM_NO_SEPARATOR, 3, 3)
+CVKM_VECTOR_TYPES_FOR_DIMENSION(CVKM_DEFINE_VECTOR_EXTREMA, CVKM_NO_SEPARATOR, 4, 4)
+CVKM_DEFINE_VECTOR_EXTREMA(quat, float, 4)
 
 CVKM_CLAMP_OPERATION(int8_t, b)
 CVKM_CLAMP_OPERATION(uint8_t, ub)
@@ -1383,9 +922,9 @@ CVKM_CLAMP_OPERATION(uint64_t, ul)
 CVKM_CLAMP_OPERATION(float, f)
 CVKM_CLAMP_OPERATION(double, )
 
-CVKM_INTEGER_ABS_OPERATION(int8_t, 7, b)
-CVKM_INTEGER_ABS_OPERATION(int16_t, 15, s)
-CVKM_INTEGER_ABS_OPERATION(int32_t, 31, i)
+CVKM_INTEGER_ABS_IMPL(int8_t, 7, b, uint32_t)
+CVKM_INTEGER_ABS_IMPL(int16_t, 15, s, uint32_t)
+CVKM_INTEGER_ABS_IMPL(int32_t, 31, i, uint32_t)
 CVKM_INTEGER_ABS_OPERATION(int64_t, 63, l)
 #define cvkm_absf fabsf
 #define cvkm_abs fabs
@@ -1585,36 +1124,7 @@ CVKM_INTEGER_ABS_OPERATION(int64_t, 63, l)
   uint64_t: vkm_minul,\
   float: vkm_minf,\
   double: vkm_min,\
-  vkm_bvec2*: vkm_bvec2_min,\
-  vkm_ubvec2*: vkm_ubvec2_min,\
-  vkm_svec2*: vkm_svec2_min,\
-  vkm_usvec2*: vkm_usvec2_min,\
-  vkm_ivec2*: vkm_ivec2_min,\
-  vkm_uvec2*: vkm_uvec2_min,\
-  vkm_lvec2*: vkm_lvec2_min,\
-  vkm_ulvec2*: vkm_ulvec2_min,\
-  vkm_vec2*: vkm_vec2_min,\
-  vkm_dvec2*: vkm_dvec2_min,\
-  vkm_bvec3*: vkm_bvec3_min,\
-  vkm_ubvec3*: vkm_ubvec3_min,\
-  vkm_svec3*: vkm_svec3_min,\
-  vkm_usvec3*: vkm_usvec3_min,\
-  vkm_ivec3*: vkm_ivec3_min,\
-  vkm_uvec3*: vkm_uvec3_min,\
-  vkm_lvec3*: vkm_lvec3_min,\
-  vkm_ulvec3*: vkm_ulvec3_min,\
-  vkm_vec3*: vkm_vec3_min,\
-  vkm_dvec3*: vkm_dvec3_min,\
-  vkm_bvec4*: vkm_bvec4_min,\
-  vkm_ubvec4*: vkm_ubvec4_min,\
-  vkm_svec4*: vkm_svec4_min,\
-  vkm_usvec4*: vkm_usvec4_min,\
-  vkm_ivec4*: vkm_ivec4_min,\
-  vkm_uvec4*: vkm_uvec4_min,\
-  vkm_lvec4*: vkm_lvec4_min,\
-  vkm_ulvec4*: vkm_ulvec4_min,\
-  vkm_vec4*: vkm_vec4_min,\
-  vkm_dvec4*: vkm_dvec4_min,\
+  CVKM_VECTOR_TYPES(CVKM_VECTOR_INPUT_ASSOC, CVKM_COMMA, min),\
   vkm_quat*: vkm_quat_min,\
   const int8_t: vkm_minb,\
   const uint8_t: vkm_minub,\
@@ -1626,101 +1136,12 @@ CVKM_INTEGER_ABS_OPERATION(int64_t, 63, l)
   const uint64_t: vkm_minul,\
   const float: vkm_minf,\
   const double: vkm_min,\
-  const vkm_bvec2*: vkm_bvec2_min,\
-  const vkm_ubvec2*: vkm_ubvec2_min,\
-  const vkm_svec2*: vkm_svec2_min,\
-  const vkm_usvec2*: vkm_usvec2_min,\
-  const vkm_ivec2*: vkm_ivec2_min,\
-  const vkm_uvec2*: vkm_uvec2_min,\
-  const vkm_lvec2*: vkm_lvec2_min,\
-  const vkm_ulvec2*: vkm_ulvec2_min,\
-  const vkm_vec2*: vkm_vec2_min,\
-  const vkm_dvec2*: vkm_dvec2_min,\
-  const vkm_bvec3*: vkm_bvec3_min,\
-  const vkm_ubvec3*: vkm_ubvec3_min,\
-  const vkm_svec3*: vkm_svec3_min,\
-  const vkm_usvec3*: vkm_usvec3_min,\
-  const vkm_ivec3*: vkm_ivec3_min,\
-  const vkm_uvec3*: vkm_uvec3_min,\
-  const vkm_lvec3*: vkm_lvec3_min,\
-  const vkm_ulvec3*: vkm_ulvec3_min,\
-  const vkm_vec3*: vkm_vec3_min,\
-  const vkm_dvec3*: vkm_dvec3_min,\
-  const vkm_bvec4*: vkm_bvec4_min,\
-  const vkm_ubvec4*: vkm_ubvec4_min,\
-  const vkm_svec4*: vkm_svec4_min,\
-  const vkm_usvec4*: vkm_usvec4_min,\
-  const vkm_ivec4*: vkm_ivec4_min,\
-  const vkm_uvec4*: vkm_uvec4_min,\
-  const vkm_lvec4*: vkm_lvec4_min,\
-  const vkm_ulvec4*: vkm_ulvec4_min,\
-  const vkm_vec4*: vkm_vec4_min,\
-  const vkm_dvec4*: vkm_dvec4_min,\
   const vkm_quat*: vkm_quat_min\
 )(a, __VA_ARGS__)
 
 #define vkm_scalar_min(a) _Generic(a,\
-  vkm_bvec2*: vkm_bvec2_scalar_min,\
-  vkm_ubvec2*: vkm_ubvec2_scalar_min,\
-  vkm_svec2*: vkm_svec2_scalar_min,\
-  vkm_usvec2*: vkm_usvec2_scalar_min,\
-  vkm_ivec2*: vkm_ivec2_scalar_min,\
-  vkm_uvec2*: vkm_uvec2_scalar_min,\
-  vkm_lvec2*: vkm_lvec2_scalar_min,\
-  vkm_ulvec2*: vkm_ulvec2_scalar_min,\
-  vkm_vec2*: vkm_vec2_scalar_min,\
-  vkm_dvec2*: vkm_dvec2_scalar_min,\
-  vkm_bvec3*: vkm_bvec3_scalar_min,\
-  vkm_ubvec3*: vkm_ubvec3_scalar_min,\
-  vkm_svec3*: vkm_svec3_scalar_min,\
-  vkm_usvec3*: vkm_usvec3_scalar_min,\
-  vkm_ivec3*: vkm_ivec3_scalar_min,\
-  vkm_uvec3*: vkm_uvec3_scalar_min,\
-  vkm_lvec3*: vkm_lvec3_scalar_min,\
-  vkm_ulvec3*: vkm_ulvec3_scalar_min,\
-  vkm_vec3*: vkm_vec3_scalar_min,\
-  vkm_dvec3*: vkm_dvec3_scalar_min,\
-  vkm_bvec4*: vkm_bvec4_scalar_min,\
-  vkm_ubvec4*: vkm_ubvec4_scalar_min,\
-  vkm_svec4*: vkm_svec4_scalar_min,\
-  vkm_usvec4*: vkm_usvec4_scalar_min,\
-  vkm_ivec4*: vkm_ivec4_scalar_min,\
-  vkm_uvec4*: vkm_uvec4_scalar_min,\
-  vkm_lvec4*: vkm_lvec4_scalar_min,\
-  vkm_ulvec4*: vkm_ulvec4_scalar_min,\
-  vkm_vec4*: vkm_vec4_scalar_min,\
-  vkm_dvec4*: vkm_dvec4_scalar_min,\
+  CVKM_VECTOR_TYPES(CVKM_VECTOR_INPUT_ASSOC, CVKM_COMMA, scalar_min),\
   vkm_quat*: vkm_quat_scalar_min,\
-  const vkm_bvec2*: vkm_bvec2_scalar_min,\
-  const vkm_ubvec2*: vkm_ubvec2_scalar_min,\
-  const vkm_svec2*: vkm_svec2_scalar_min,\
-  const vkm_usvec2*: vkm_usvec2_scalar_min,\
-  const vkm_ivec2*: vkm_ivec2_scalar_min,\
-  const vkm_uvec2*: vkm_uvec2_scalar_min,\
-  const vkm_lvec2*: vkm_lvec2_scalar_min,\
-  const vkm_ulvec2*: vkm_ulvec2_scalar_min,\
-  const vkm_vec2*: vkm_vec2_scalar_min,\
-  const vkm_dvec2*: vkm_dvec2_scalar_min,\
-  const vkm_bvec3*: vkm_bvec3_scalar_min,\
-  const vkm_ubvec3*: vkm_ubvec3_scalar_min,\
-  const vkm_svec3*: vkm_svec3_scalar_min,\
-  const vkm_usvec3*: vkm_usvec3_scalar_min,\
-  const vkm_ivec3*: vkm_ivec3_scalar_min,\
-  const vkm_uvec3*: vkm_uvec3_scalar_min,\
-  const vkm_lvec3*: vkm_lvec3_scalar_min,\
-  const vkm_ulvec3*: vkm_ulvec3_scalar_min,\
-  const vkm_vec3*: vkm_vec3_scalar_min,\
-  const vkm_dvec3*: vkm_dvec3_scalar_min,\
-  const vkm_bvec4*: vkm_bvec4_scalar_min,\
-  const vkm_ubvec4*: vkm_ubvec4_scalar_min,\
-  const vkm_svec4*: vkm_svec4_scalar_min,\
-  const vkm_usvec4*: vkm_usvec4_scalar_min,\
-  const vkm_ivec4*: vkm_ivec4_scalar_min,\
-  const vkm_uvec4*: vkm_uvec4_scalar_min,\
-  const vkm_lvec4*: vkm_lvec4_scalar_min,\
-  const vkm_ulvec4*: vkm_ulvec4_scalar_min,\
-  const vkm_vec4*: vkm_vec4_scalar_min,\
-  const vkm_dvec4*: vkm_dvec4_scalar_min,\
   const vkm_quat*: vkm_quat_scalar_min\
 )(a)
 
@@ -1735,36 +1156,7 @@ CVKM_INTEGER_ABS_OPERATION(int64_t, 63, l)
   uint64_t: vkm_maxul,\
   float: vkm_maxf,\
   double: vkm_max,\
-  vkm_bvec2*: vkm_bvec2_max,\
-  vkm_ubvec2*: vkm_ubvec2_max,\
-  vkm_svec2*: vkm_svec2_max,\
-  vkm_usvec2*: vkm_usvec2_max,\
-  vkm_ivec2*: vkm_ivec2_max,\
-  vkm_uvec2*: vkm_uvec2_max,\
-  vkm_lvec2*: vkm_lvec2_max,\
-  vkm_ulvec2*: vkm_ulvec2_max,\
-  vkm_vec2*: vkm_vec2_max,\
-  vkm_dvec2*: vkm_dvec2_max,\
-  vkm_bvec3*: vkm_bvec3_max,\
-  vkm_ubvec3*: vkm_ubvec3_max,\
-  vkm_svec3*: vkm_svec3_max,\
-  vkm_usvec3*: vkm_usvec3_max,\
-  vkm_ivec3*: vkm_ivec3_max,\
-  vkm_uvec3*: vkm_uvec3_max,\
-  vkm_lvec3*: vkm_lvec3_max,\
-  vkm_ulvec3*: vkm_ulvec3_max,\
-  vkm_vec3*: vkm_vec3_max,\
-  vkm_dvec3*: vkm_dvec3_max,\
-  vkm_bvec4*: vkm_bvec4_max,\
-  vkm_ubvec4*: vkm_ubvec4_max,\
-  vkm_svec4*: vkm_svec4_max,\
-  vkm_usvec4*: vkm_usvec4_max,\
-  vkm_ivec4*: vkm_ivec4_max,\
-  vkm_uvec4*: vkm_uvec4_max,\
-  vkm_lvec4*: vkm_lvec4_max,\
-  vkm_ulvec4*: vkm_ulvec4_max,\
-  vkm_vec4*: vkm_vec4_max,\
-  vkm_dvec4*: vkm_dvec4_max,\
+  CVKM_VECTOR_TYPES(CVKM_VECTOR_INPUT_ASSOC, CVKM_COMMA, max),\
   vkm_quat*: vkm_quat_max,\
   const int8_t: vkm_maxb,\
   const uint8_t: vkm_maxub,\
@@ -1776,101 +1168,12 @@ CVKM_INTEGER_ABS_OPERATION(int64_t, 63, l)
   const uint64_t: vkm_maxul,\
   const float: vkm_maxf,\
   const double: vkm_max,\
-  const vkm_bvec2*: vkm_bvec2_max,\
-  const vkm_ubvec2*: vkm_ubvec2_max,\
-  const vkm_svec2*: vkm_svec2_max,\
-  const vkm_usvec2*: vkm_usvec2_max,\
-  const vkm_ivec2*: vkm_ivec2_max,\
-  const vkm_uvec2*: vkm_uvec2_max,\
-  const vkm_lvec2*: vkm_lvec2_max,\
-  const vkm_ulvec2*: vkm_ulvec2_max,\
-  const vkm_vec2*: vkm_vec2_max,\
-  const vkm_dvec2*: vkm_dvec2_max,\
-  const vkm_bvec3*: vkm_bvec3_max,\
-  const vkm_ubvec3*: vkm_ubvec3_max,\
-  const vkm_svec3*: vkm_svec3_max,\
-  const vkm_usvec3*: vkm_usvec3_max,\
-  const vkm_ivec3*: vkm_ivec3_max,\
-  const vkm_uvec3*: vkm_uvec3_max,\
-  const vkm_lvec3*: vkm_lvec3_max,\
-  const vkm_ulvec3*: vkm_ulvec3_max,\
-  const vkm_vec3*: vkm_vec3_max,\
-  const vkm_dvec3*: vkm_dvec3_max,\
-  const vkm_bvec4*: vkm_bvec4_max,\
-  const vkm_ubvec4*: vkm_ubvec4_max,\
-  const vkm_svec4*: vkm_svec4_max,\
-  const vkm_usvec4*: vkm_usvec4_max,\
-  const vkm_ivec4*: vkm_ivec4_max,\
-  const vkm_uvec4*: vkm_uvec4_max,\
-  const vkm_lvec4*: vkm_lvec4_max,\
-  const vkm_ulvec4*: vkm_ulvec4_max,\
-  const vkm_vec4*: vkm_vec4_max,\
-  const vkm_dvec4*: vkm_dvec4_max,\
   const vkm_quat*: vkm_quat_max\
 )(a, __VA_ARGS__)
 
 #define vkm_scalar_max(a) _Generic(a,\
-  vkm_bvec2*: vkm_bvec2_scalar_max,\
-  vkm_ubvec2*: vkm_ubvec2_scalar_max,\
-  vkm_svec2*: vkm_svec2_scalar_max,\
-  vkm_usvec2*: vkm_usvec2_scalar_max,\
-  vkm_ivec2*: vkm_ivec2_scalar_max,\
-  vkm_uvec2*: vkm_uvec2_scalar_max,\
-  vkm_lvec2*: vkm_lvec2_scalar_max,\
-  vkm_ulvec2*: vkm_ulvec2_scalar_max,\
-  vkm_vec2*: vkm_vec2_scalar_max,\
-  vkm_dvec2*: vkm_dvec2_scalar_max,\
-  vkm_bvec3*: vkm_bvec3_scalar_max,\
-  vkm_ubvec3*: vkm_ubvec3_scalar_max,\
-  vkm_svec3*: vkm_svec3_scalar_max,\
-  vkm_usvec3*: vkm_usvec3_scalar_max,\
-  vkm_ivec3*: vkm_ivec3_scalar_max,\
-  vkm_uvec3*: vkm_uvec3_scalar_max,\
-  vkm_lvec3*: vkm_lvec3_scalar_max,\
-  vkm_ulvec3*: vkm_ulvec3_scalar_max,\
-  vkm_vec3*: vkm_vec3_scalar_max,\
-  vkm_dvec3*: vkm_dvec3_scalar_max,\
-  vkm_bvec4*: vkm_bvec4_scalar_max,\
-  vkm_ubvec4*: vkm_ubvec4_scalar_max,\
-  vkm_svec4*: vkm_svec4_scalar_max,\
-  vkm_usvec4*: vkm_usvec4_scalar_max,\
-  vkm_ivec4*: vkm_ivec4_scalar_max,\
-  vkm_uvec4*: vkm_uvec4_scalar_max,\
-  vkm_lvec4*: vkm_lvec4_scalar_max,\
-  vkm_ulvec4*: vkm_ulvec4_scalar_max,\
-  vkm_vec4*: vkm_vec4_scalar_max,\
-  vkm_dvec4*: vkm_dvec4_scalar_max,\
+  CVKM_VECTOR_TYPES(CVKM_VECTOR_INPUT_ASSOC, CVKM_COMMA, scalar_max),\
   vkm_quat*: vkm_quat_scalar_max,\
-  const vkm_bvec2*: vkm_bvec2_scalar_max,\
-  const vkm_ubvec2*: vkm_ubvec2_scalar_max,\
-  const vkm_svec2*: vkm_svec2_scalar_max,\
-  const vkm_usvec2*: vkm_usvec2_scalar_max,\
-  const vkm_ivec2*: vkm_ivec2_scalar_max,\
-  const vkm_uvec2*: vkm_uvec2_scalar_max,\
-  const vkm_lvec2*: vkm_lvec2_scalar_max,\
-  const vkm_ulvec2*: vkm_ulvec2_scalar_max,\
-  const vkm_vec2*: vkm_vec2_scalar_max,\
-  const vkm_dvec2*: vkm_dvec2_scalar_max,\
-  const vkm_bvec3*: vkm_bvec3_scalar_max,\
-  const vkm_ubvec3*: vkm_ubvec3_scalar_max,\
-  const vkm_svec3*: vkm_svec3_scalar_max,\
-  const vkm_usvec3*: vkm_usvec3_scalar_max,\
-  const vkm_ivec3*: vkm_ivec3_scalar_max,\
-  const vkm_uvec3*: vkm_uvec3_scalar_max,\
-  const vkm_lvec3*: vkm_lvec3_scalar_max,\
-  const vkm_ulvec3*: vkm_ulvec3_scalar_max,\
-  const vkm_vec3*: vkm_vec3_scalar_max,\
-  const vkm_dvec3*: vkm_dvec3_scalar_max,\
-  const vkm_bvec4*: vkm_bvec4_scalar_max,\
-  const vkm_ubvec4*: vkm_ubvec4_scalar_max,\
-  const vkm_svec4*: vkm_svec4_scalar_max,\
-  const vkm_usvec4*: vkm_usvec4_scalar_max,\
-  const vkm_ivec4*: vkm_ivec4_scalar_max,\
-  const vkm_uvec4*: vkm_uvec4_scalar_max,\
-  const vkm_lvec4*: vkm_lvec4_scalar_max,\
-  const vkm_ulvec4*: vkm_ulvec4_scalar_max,\
-  const vkm_vec4*: vkm_vec4_scalar_max,\
-  const vkm_dvec4*: vkm_dvec4_scalar_max,\
   const vkm_quat*: vkm_quat_scalar_max\
 )(a)
 
@@ -1950,24 +1253,79 @@ CVKM_INTEGER_ABS_OPERATION(int64_t, 63, l)
     const double: fmod(x, __VA_ARGS__)\
 )
 
-#define CVKM_VEC2_MISC_OPERATIONS_FOR_UNSIGNED_INTS(vec_type, scalar_type) static scalar_type vkm_##vec_type##_dot(\
+#define CVKM_INTEGER_COMPONENT_SQUARED(value) \
+  (_Generic((value),\
+    int64_t: (long double)(value),\
+    uint64_t: (long double)(value),\
+    default: (double)(value)\
+  ) * (value))
+
+#define CVKM_INTEGER_MAGNITUDE(type, squared) \
+  ((type)_Generic((squared),\
+    double: cvkm_integer_magnitude_double,\
+    long double: cvkm_integer_magnitude\
+  )(\
+    (squared),\
+    _Generic((type)0,\
+      int8_t: INT8_MAX,\
+      uint8_t: UINT8_MAX,\
+      int16_t: INT16_MAX,\
+      uint16_t: UINT16_MAX,\
+      int32_t: INT32_MAX,\
+      uint32_t: UINT32_MAX,\
+      int64_t: INT64_MAX,\
+      uint64_t: UINT64_MAX\
+    )\
+  ))
+
+static uint32_t cvkm_integer_magnitude_double(double squared, uint32_t max) {
+  const double magnitude = sqrt(squared);
+  return magnitude >= (double)max ? max : (uint32_t)magnitude;
+}
+
+static uint64_t cvkm_integer_magnitude(long double squared, uint64_t max) {
+  const long double magnitude = sqrtl(squared);
+  return magnitude >= (long double)max ? max : (uint64_t)magnitude;
+}
+
+#define CVKM_VEC_NORMALIZE(vec_type, scalar_type) static void vkm_##vec_type##_normalize(\
+  const vkm_##vec_type* vec,\
+  vkm_##vec_type* result\
+) {\
+  const scalar_type squared = vkm_##vec_type##_sqr_magnitude(vec);\
+  const scalar_type inverse_length = squared == 0 ? (scalar_type)0 : vkm_inverse_sqrt(squared);\
+  vkm_##vec_type##_mul_scalar(vec, inverse_length, result);\
+}
+
+#define CVKM_VEC2_MISC_OPERATIONS_IMPL(vec_type, scalar_type, magnitude) static scalar_type vkm_##vec_type##_dot(\
   const vkm_##vec_type* a,\
   const vkm_##vec_type* b\
 ) {\
-  return a->x * b->x + a->y * b->y;\
+  return CVKM_UNSIGNED_OPERAND(a->x) * b->x + CVKM_UNSIGNED_OPERAND(a->y) * b->y;\
 }\
 \
 static scalar_type vkm_##vec_type##_sqr_magnitude(const vkm_##vec_type* vec) {\
-  return vec->x * vec->x + vec->y * vec->y;\
+  return vkm_##vec_type##_dot(vec, vec);\
 }\
 \
 static scalar_type vkm_##vec_type##_magnitude(const vkm_##vec_type* vec) {\
-  return vkm_sqrt(vkm_##vec_type##_sqr_magnitude(vec));\
+  magnitude\
 }\
 \
 static void vkm_##vec_type##_clear(vkm_##vec_type* vec) {\
   *vec = (vkm_##vec_type){ { (scalar_type)0, (scalar_type)0 } };\
 }
+
+#define CVKM_VEC2_MISC_OPERATIONS_FOR_UNSIGNED_INTS(vec_type, scalar_type) \
+  CVKM_VEC2_MISC_OPERATIONS_IMPL(\
+    vec_type,\
+    scalar_type,\
+    return CVKM_INTEGER_MAGNITUDE(\
+      scalar_type,\
+      CVKM_INTEGER_COMPONENT_SQUARED(vec->x)\
+        + CVKM_INTEGER_COMPONENT_SQUARED(vec->y)\
+    );\
+  )
 
 #define CVKM_VEC2_INVERT(vec_type) static void vkm_##vec_type##_invert(\
   const vkm_##vec_type* vec,\
@@ -1976,22 +1334,19 @@ static void vkm_##vec_type##_clear(vkm_##vec_type* vec) {\
   *result = (vkm_##vec_type){ { -vec->x, -vec->y } };\
 }
 
-#define CVKM_VEC2_NORMALIZE(vec_type, scalar_type) static void vkm_##vec_type##_normalize(\
-  const vkm_##vec_type* vec,\
-  vkm_##vec_type* result\
-) {\
-  const scalar_type magnitude = vkm_##vec_type##_magnitude(vec);\
-  if (magnitude > (scalar_type)0) {\
-    vkm_##vec_type##_div_scalar(vec, magnitude, result);\
-  }\
-}
+#define CVKM_VEC2_NORMALIZE(vec_type, scalar_type) CVKM_VEC_NORMALIZE(vec_type, scalar_type)
 
 #define CVKM_VEC2_MISC_OPERATIONS_FOR_INTS(vec_type, scalar_type)\
   CVKM_VEC2_MISC_OPERATIONS_FOR_UNSIGNED_INTS(vec_type, scalar_type)\
   CVKM_VEC2_INVERT(vec_type)
 
 #define CVKM_VEC2_MISC_OPERATIONS(vec_type, scalar_type)\
-  CVKM_VEC2_MISC_OPERATIONS_FOR_INTS(vec_type, scalar_type)\
+  CVKM_VEC2_MISC_OPERATIONS_IMPL(\
+    vec_type,\
+    scalar_type,\
+    return vkm_sqrt(vkm_##vec_type##_sqr_magnitude(vec));\
+  )\
+  CVKM_VEC2_INVERT(vec_type)\
   CVKM_VEC2_NORMALIZE(vec_type, scalar_type)
 
 CVKM_VEC2_MISC_OPERATIONS_FOR_INTS(bvec2, int8_t)
@@ -2005,32 +1360,44 @@ CVKM_VEC2_MISC_OPERATIONS_FOR_UNSIGNED_INTS(ulvec2, uint64_t)
 CVKM_VEC2_MISC_OPERATIONS(vec2, float)
 CVKM_VEC2_MISC_OPERATIONS(dvec2, double)
 
-#define CVKM_VEC3_MISC_OPERATIONS_FOR_UNSIGNED_INTS(vec_type, scalar_type) static scalar_type vkm_##vec_type##_dot(\
+#define CVKM_VEC3_MISC_OPERATIONS_IMPL(vec_type, scalar_type, magnitude) static scalar_type vkm_##vec_type##_dot(\
   const vkm_##vec_type* a,\
   const vkm_##vec_type* b\
 ) {\
-  return a->x * b->x + a->y * b->y + a->z * b->z;\
+  return CVKM_UNSIGNED_OPERAND(a->x) * b->x + CVKM_UNSIGNED_OPERAND(a->y) * b->y + CVKM_UNSIGNED_OPERAND(a->z) * b->z;\
 }\
 \
 static void vkm_##vec_type##_cross(const vkm_##vec_type* a, const vkm_##vec_type* b, vkm_##vec_type* result){\
   *result = (vkm_##vec_type){ {\
-    a->y * b->z - a->z * b->y,\
-    a->z * b->x - a->x * b->z,\
-    a->x * b->y - a->y * b->x,\
+    CVKM_UNSIGNED_OPERAND(a->y) * b->z - CVKM_UNSIGNED_OPERAND(a->z) * b->y,\
+    CVKM_UNSIGNED_OPERAND(a->z) * b->x - CVKM_UNSIGNED_OPERAND(a->x) * b->z,\
+    CVKM_UNSIGNED_OPERAND(a->x) * b->y - CVKM_UNSIGNED_OPERAND(a->y) * b->x,\
   } };\
 }\
 \
 static scalar_type vkm_##vec_type##_sqr_magnitude(const vkm_##vec_type* vec) {\
-  return vec->x * vec->x + vec->y * vec->y + vec->z * vec->z;\
+  return vkm_##vec_type##_dot(vec, vec);\
 }\
 \
 static scalar_type vkm_##vec_type##_magnitude(const vkm_##vec_type* vec) {\
-  return vkm_sqrt(vkm_##vec_type##_sqr_magnitude(vec));\
+  magnitude\
 }\
 \
 static void vkm_##vec_type##_clear(vkm_##vec_type* vec) {\
   *vec = (vkm_##vec_type){ { (scalar_type)0, (scalar_type)0, (scalar_type)0 } };\
 }
+
+#define CVKM_VEC3_MISC_OPERATIONS_FOR_UNSIGNED_INTS(vec_type, scalar_type) \
+  CVKM_VEC3_MISC_OPERATIONS_IMPL(\
+    vec_type,\
+    scalar_type,\
+    return CVKM_INTEGER_MAGNITUDE(\
+      scalar_type,\
+      CVKM_INTEGER_COMPONENT_SQUARED(vec->x)\
+        + CVKM_INTEGER_COMPONENT_SQUARED(vec->y)\
+        + CVKM_INTEGER_COMPONENT_SQUARED(vec->z)\
+    );\
+  )
 
 #define CVKM_VEC3_INVERT(vec_type) static void vkm_##vec_type##_invert(\
   const vkm_##vec_type* vec,\
@@ -2039,22 +1406,19 @@ static void vkm_##vec_type##_clear(vkm_##vec_type* vec) {\
   *result = (vkm_##vec_type){ { -vec->x, -vec->y, -vec->z } };\
 }
 
-#define CVKM_VEC3_NORMALIZE(vec_type, scalar_type) static void vkm_##vec_type##_normalize(\
-  const vkm_##vec_type* vec,\
-  vkm_##vec_type* result\
-) {\
-  const scalar_type magnitude = vkm_##vec_type##_magnitude(vec);\
-  if (magnitude > (scalar_type)0) {\
-    vkm_##vec_type##_div_scalar(vec, magnitude, result);\
-  }\
-}
+#define CVKM_VEC3_NORMALIZE(vec_type, scalar_type) CVKM_VEC_NORMALIZE(vec_type, scalar_type)
 
 #define CVKM_VEC3_MISC_OPERATIONS_FOR_INTS(vec_type, scalar_type)\
   CVKM_VEC3_MISC_OPERATIONS_FOR_UNSIGNED_INTS(vec_type, scalar_type)\
   CVKM_VEC3_INVERT(vec_type)
 
 #define CVKM_VEC3_MISC_OPERATIONS(vec_type, scalar_type)\
-  CVKM_VEC3_MISC_OPERATIONS_FOR_INTS(vec_type, scalar_type)\
+  CVKM_VEC3_MISC_OPERATIONS_IMPL(\
+    vec_type,\
+    scalar_type,\
+    return vkm_sqrt(vkm_##vec_type##_sqr_magnitude(vec));\
+  )\
+  CVKM_VEC3_INVERT(vec_type)\
   CVKM_VEC3_NORMALIZE(vec_type, scalar_type)
 
 CVKM_VEC3_MISC_OPERATIONS_FOR_INTS(bvec3, int8_t)
@@ -2068,24 +1432,37 @@ CVKM_VEC3_MISC_OPERATIONS_FOR_UNSIGNED_INTS(ulvec3, uint64_t)
 CVKM_VEC3_MISC_OPERATIONS(vec3, float)
 CVKM_VEC3_MISC_OPERATIONS(dvec3, double)
 
-#define CVKM_VEC4_MISC_OPERATIONS_FOR_UNSIGNED_INTS(vec_type, scalar_type) static scalar_type vkm_##vec_type##_dot(\
+#define CVKM_VEC4_MISC_OPERATIONS_IMPL(vec_type, scalar_type, magnitude) static scalar_type vkm_##vec_type##_dot(\
   const vkm_##vec_type* a,\
   const vkm_##vec_type* b\
 ) {\
-  return a->x * b->x + a->y * b->y + a->z * b->z + a->w * b->w;\
+  return CVKM_UNSIGNED_OPERAND(a->x) * b->x + CVKM_UNSIGNED_OPERAND(a->y) * b->y + CVKM_UNSIGNED_OPERAND(a->z) * b->z + CVKM_UNSIGNED_OPERAND(a->w) * b->w;\
 }\
 \
 static scalar_type vkm_##vec_type##_sqr_magnitude(const vkm_##vec_type* vec) {\
-  return vec->x * vec->x + vec->y * vec->y + vec->z * vec->z + vec->w * vec->w;\
+  return vkm_##vec_type##_dot(vec, vec);\
 }\
 \
 static scalar_type vkm_##vec_type##_magnitude(const vkm_##vec_type* vec) {\
-  return vkm_sqrt(vkm_##vec_type##_sqr_magnitude(vec));\
+  magnitude\
 }\
 \
 static void vkm_##vec_type##_clear(vkm_##vec_type* vec) {\
   *vec = (vkm_##vec_type){ { (scalar_type)0, (scalar_type)0, (scalar_type)0, (scalar_type)0 } };\
 }
+
+#define CVKM_VEC4_MISC_OPERATIONS_FOR_UNSIGNED_INTS(vec_type, scalar_type) \
+  CVKM_VEC4_MISC_OPERATIONS_IMPL(\
+    vec_type,\
+    scalar_type,\
+    return CVKM_INTEGER_MAGNITUDE(\
+      scalar_type,\
+      CVKM_INTEGER_COMPONENT_SQUARED(vec->x)\
+        + CVKM_INTEGER_COMPONENT_SQUARED(vec->y)\
+        + CVKM_INTEGER_COMPONENT_SQUARED(vec->z)\
+        + CVKM_INTEGER_COMPONENT_SQUARED(vec->w)\
+    );\
+  )
 
 #define CVKM_VEC4_INVERT(vec_type) static void vkm_##vec_type##_invert(\
   const vkm_##vec_type* vec,\
@@ -2094,22 +1471,19 @@ static void vkm_##vec_type##_clear(vkm_##vec_type* vec) {\
   *result = (vkm_##vec_type){ { -vec->x, -vec->y, -vec->z, -vec->w } };\
 }
 
-#define CVKM_VEC4_NORMALIZE(vec_type, scalar_type) static void vkm_##vec_type##_normalize(\
-  const vkm_##vec_type* vec,\
-  vkm_##vec_type* result\
-) {\
-  const scalar_type magnitude = vkm_##vec_type##_magnitude(vec);\
-  if (magnitude > (scalar_type)0) {\
-    vkm_##vec_type##_div_scalar(vec, magnitude, result);\
-  }\
-}
+#define CVKM_VEC4_NORMALIZE(vec_type, scalar_type) CVKM_VEC_NORMALIZE(vec_type, scalar_type)
 
 #define CVKM_VEC4_MISC_OPERATIONS_FOR_INTS(vec_type, scalar_type)\
   CVKM_VEC4_MISC_OPERATIONS_FOR_UNSIGNED_INTS(vec_type, scalar_type)\
   CVKM_VEC4_INVERT(vec_type)
 
 #define CVKM_VEC4_MISC_OPERATIONS(vec_type, scalar_type)\
-  CVKM_VEC4_MISC_OPERATIONS_FOR_INTS(vec_type, scalar_type)\
+  CVKM_VEC4_MISC_OPERATIONS_IMPL(\
+    vec_type,\
+    scalar_type,\
+    return vkm_sqrt(vkm_##vec_type##_sqr_magnitude(vec));\
+  )\
+  CVKM_VEC4_INVERT(vec_type)\
   CVKM_VEC4_NORMALIZE(vec_type, scalar_type)
 
 CVKM_VEC4_MISC_OPERATIONS_FOR_INTS(bvec4, int8_t)
@@ -2124,42 +1498,86 @@ CVKM_VEC4_MISC_OPERATIONS(vec4, float)
 CVKM_VEC4_MISC_OPERATIONS(dvec4, double)
 
 static float vkm_quat_sqr_magnitude(const vkm_quat* quaternion) {
-  return vkm_vec4_sqr_magnitude((const vkm_vec4*)quaternion);
+  return quaternion->x * quaternion->x + quaternion->y * quaternion->y
+       + quaternion->z * quaternion->z + quaternion->w * quaternion->w;
 }
 
 static float vkm_quat_magnitude(const vkm_quat* quaternion) {
-  return vkm_vec4_magnitude((const vkm_vec4*)quaternion);
+  return sqrtf(vkm_quat_sqr_magnitude(quaternion));
+}
+
+static void cvkm_mat4_invert_affine(const vkm_mat4* mat, vkm_mat4* result) {
+  const vkm_vec3 column0 = { { mat->m00, mat->m01, mat->m02 } };
+  const vkm_vec3 column1 = { { mat->m10, mat->m11, mat->m12 } };
+  const vkm_vec3 column2 = { { mat->m20, mat->m21, mat->m22 } };
+  const vkm_vec3 translation = { { mat->m30, mat->m31, mat->m32 } };
+  vkm_vec3 row0, row1, row2;
+
+  // The cross products form the rows of the inverse linear part after scaling.
+  vkm_vec3_cross(&column1, &column2, &row0);
+  vkm_vec3_cross(&column2, &column0, &row1);
+  vkm_vec3_cross(&column0, &column1, &row2);
+  const float inverse_determinant = 1.0f / vkm_vec3_dot(&column0, &row0);
+
+  vkm_vec3_mul_scalar(&row0, inverse_determinant, &row0);
+  vkm_vec3_mul_scalar(&row1, inverse_determinant, &row1);
+  vkm_vec3_mul_scalar(&row2, inverse_determinant, &row2);
+
+  *result = (vkm_mat4){
+    .m00 = row0.x, .m01 = row1.x, .m02 = row2.x,
+    .m10 = row0.y, .m11 = row1.y, .m12 = row2.y,
+    .m20 = row0.z, .m21 = row1.z, .m22 = row2.z,
+    .m30 = -vkm_vec3_dot(&row0, &translation),
+    .m31 = -vkm_vec3_dot(&row1, &translation),
+    .m32 = -vkm_vec3_dot(&row2, &translation),
+    .m33 = 1.0f,
+  };
 }
 
 static void vkm_mat4_invert(const vkm_mat4* mat, vkm_mat4* result) {
-  const float
-    sub1  = mat->m22 * mat->m33 - mat->m23 * mat->m32,  sub2  = mat->m02 * mat->m13 - mat->m03 * mat->m12,  sub3  = mat->m20 * mat->m33 - mat->m23 * mat->m30,
-    sub4  = mat->m00 * mat->m13 - mat->m03 * mat->m10,  sub5  = mat->m21 * mat->m33 - mat->m23 * mat->m31,  sub6  = mat->m01 * mat->m13 - mat->m03 * mat->m11,
-    sub7  = mat->m20 * mat->m31 - mat->m21 * mat->m30,  sub8  = mat->m00 * mat->m11 - mat->m01 * mat->m10,  sub9  = mat->m21 * mat->m32 - mat->m22 * mat->m31,
-    sub10 = mat->m01 * mat->m12 - mat->m02 * mat->m11,  sub11 = mat->m20 * mat->m32 - mat->m22 * mat->m30,  sub12 = mat->m00 * mat->m12 - mat->m02 * mat->m10,
+  if (mat->m33 == 1.0f && mat->m03 == 0.0f && mat->m13 == 0.0f && mat->m23 == 0.0f) {
+    cvkm_mat4_invert_affine(mat, result);
+    return;
+  }
 
-    inverse_determinant = 1.0f / (sub8 * sub1 + sub4 * sub9 + sub10 * sub3 + sub2 * sub7 - sub12 * sub5 - sub6 * sub11),
-    negative_determinant = -inverse_determinant;
+  const float a01 = mat->m00 * mat->m11 - mat->m01 * mat->m10;
+  const float a02 = mat->m00 * mat->m12 - mat->m02 * mat->m10;
+  const float a03 = mat->m00 * mat->m13 - mat->m03 * mat->m10;
+  const float a12 = mat->m01 * mat->m12 - mat->m02 * mat->m11;
+  const float a13 = mat->m01 * mat->m13 - mat->m03 * mat->m11;
+  const float a23 = mat->m02 * mat->m13 - mat->m03 * mat->m12;
 
-  result->m00 = (mat->m11 * sub1  - mat->m12 * sub5  + mat->m13 * sub9)  * inverse_determinant;
-  result->m01 = (mat->m01 * sub1  - mat->m02 * sub5  + mat->m03 * sub9)  * negative_determinant;
-  result->m02 = (mat->m31 * sub2  - mat->m32 * sub6  + mat->m33 * sub10) * inverse_determinant;
-  result->m03 = (mat->m21 * sub2  - mat->m22 * sub6  + mat->m23 * sub10) * negative_determinant;
+  const float b01 = mat->m20 * mat->m31 - mat->m21 * mat->m30;
+  const float b02 = mat->m20 * mat->m32 - mat->m22 * mat->m30;
+  const float b03 = mat->m20 * mat->m33 - mat->m23 * mat->m30;
+  const float b12 = mat->m21 * mat->m32 - mat->m22 * mat->m31;
+  const float b13 = mat->m21 * mat->m33 - mat->m23 * mat->m31;
+  const float b23 = mat->m22 * mat->m33 - mat->m23 * mat->m32;
 
-  result->m10 = (mat->m10 * sub1  - mat->m12 * sub3  + mat->m13 * sub11) * negative_determinant;
-  result->m11 = (mat->m00 * sub1  - mat->m02 * sub3  + mat->m03 * sub11) * inverse_determinant;
-  result->m12 = (mat->m30 * sub2  - mat->m32 * sub4  + mat->m33 * sub12) * negative_determinant;
-  result->m13 = (mat->m20 * sub2  - mat->m22 * sub4  + mat->m23 * sub12) * inverse_determinant;
+  const float inverse_determinant = 1.0f / (a01 * b23 + a03 * b12 + a12 * b03 + a23 * b01 - a02 * b13 - a13 * b02);
+  const float negative_inverse_determinant = -inverse_determinant;
 
-  result->m20 = (mat->m10 * sub5  - mat->m11 * sub3  + mat->m13 * sub7)  * inverse_determinant;
-  result->m21 = (mat->m00 * sub5  - mat->m01 * sub3  + mat->m03 * sub7)  * negative_determinant;
-  result->m22 = (mat->m30 * sub6  - mat->m31 * sub4  + mat->m33 * sub8)  * inverse_determinant;
-  result->m23 = (mat->m20 * sub6  - mat->m21 * sub4  + mat->m23 * sub8)  * negative_determinant;
+  *result = (vkm_mat4){
+    .m00 = (mat->m11 * b23 - mat->m12 * b13 + mat->m13 * b12) * inverse_determinant,
+    .m01 = (mat->m01 * b23 - mat->m02 * b13 + mat->m03 * b12) * negative_inverse_determinant,
+    .m02 = (mat->m31 * a23 - mat->m32 * a13 + mat->m33 * a12) * inverse_determinant,
+    .m03 = (mat->m21 * a23 - mat->m22 * a13 + mat->m23 * a12) * negative_inverse_determinant,
 
-  result->m30 = (mat->m10 * sub9  - mat->m11 * sub11 + mat->m12 * sub7)  * negative_determinant;
-  result->m31 = (mat->m00 * sub9  - mat->m01 * sub11 + mat->m02 * sub7)  * inverse_determinant;
-  result->m32 = (mat->m30 * sub10 - mat->m31 * sub12 + mat->m32 * sub8)  * negative_determinant;
-  result->m33 = (mat->m20 * sub10 - mat->m21 * sub12 + mat->m22 * sub8)  * inverse_determinant;
+    .m10 = (mat->m10 * b23 - mat->m12 * b03 + mat->m13 * b02) * negative_inverse_determinant,
+    .m11 = (mat->m00 * b23 - mat->m02 * b03 + mat->m03 * b02) * inverse_determinant,
+    .m12 = (mat->m30 * a23 - mat->m32 * a03 + mat->m33 * a02) * negative_inverse_determinant,
+    .m13 = (mat->m20 * a23 - mat->m22 * a03 + mat->m23 * a02) * inverse_determinant,
+
+    .m20 = (mat->m10 * b13 - mat->m11 * b03 + mat->m13 * b01) * inverse_determinant,
+    .m21 = (mat->m00 * b13 - mat->m01 * b03 + mat->m03 * b01) * negative_inverse_determinant,
+    .m22 = (mat->m30 * a13 - mat->m31 * a03 + mat->m33 * a01) * inverse_determinant,
+    .m23 = (mat->m20 * a13 - mat->m21 * a03 + mat->m23 * a01) * negative_inverse_determinant,
+
+    .m30 = (mat->m10 * b12 - mat->m11 * b02 + mat->m12 * b01) * negative_inverse_determinant,
+    .m31 = (mat->m00 * b12 - mat->m01 * b02 + mat->m02 * b01) * inverse_determinant,
+    .m32 = (mat->m30 * a12 - mat->m31 * a02 + mat->m32 * a01) * negative_inverse_determinant,
+    .m33 = (mat->m20 * a12 - mat->m21 * a02 + mat->m22 * a01) * inverse_determinant,
+  };
 }
 
 static void vkm_mat3_transpose(const vkm_mat3* mat, vkm_mat3* result) {
@@ -2180,208 +1598,22 @@ static void vkm_mat4_transpose(const vkm_mat4* mat, vkm_mat4* result) {
 }
 
 #define vkm_dot(a, ...) _Generic(a,\
-  vkm_bvec2*: vkm_bvec2_dot,\
-  vkm_ubvec2*: vkm_ubvec2_dot,\
-  vkm_svec2*: vkm_svec2_dot,\
-  vkm_usvec2*: vkm_usvec2_dot,\
-  vkm_ivec2*: vkm_ivec2_dot,\
-  vkm_uvec2*: vkm_uvec2_dot,\
-  vkm_lvec2*: vkm_lvec2_dot,\
-  vkm_ulvec2*: vkm_ulvec2_dot,\
-  vkm_vec2*: vkm_vec2_dot,\
-  vkm_dvec2*: vkm_dvec2_dot,\
-  vkm_bvec3*: vkm_bvec3_dot,\
-  vkm_ubvec3*: vkm_ubvec3_dot,\
-  vkm_svec3*: vkm_svec3_dot,\
-  vkm_usvec3*: vkm_usvec3_dot,\
-  vkm_ivec3*: vkm_ivec3_dot,\
-  vkm_uvec3*: vkm_uvec3_dot,\
-  vkm_lvec3*: vkm_lvec3_dot,\
-  vkm_ulvec3*: vkm_ulvec3_dot,\
-  vkm_vec3*: vkm_vec3_dot,\
-  vkm_dvec3*: vkm_dvec3_dot,\
-  vkm_bvec4*: vkm_bvec4_dot,\
-  vkm_ubvec4*: vkm_ubvec4_dot,\
-  vkm_svec4*: vkm_svec4_dot,\
-  vkm_usvec4*: vkm_usvec4_dot,\
-  vkm_ivec4*: vkm_ivec4_dot,\
-  vkm_uvec4*: vkm_uvec4_dot,\
-  vkm_lvec4*: vkm_lvec4_dot,\
-  vkm_ulvec4*: vkm_ulvec4_dot,\
-  vkm_vec4*: vkm_vec4_dot,\
-  vkm_dvec4*: vkm_dvec4_dot,\
-  const vkm_bvec2*: vkm_bvec2_dot,\
-  const vkm_ubvec2*: vkm_ubvec2_dot,\
-  const vkm_svec2*: vkm_svec2_dot,\
-  const vkm_usvec2*: vkm_usvec2_dot,\
-  const vkm_ivec2*: vkm_ivec2_dot,\
-  const vkm_uvec2*: vkm_uvec2_dot,\
-  const vkm_lvec2*: vkm_lvec2_dot,\
-  const vkm_ulvec2*: vkm_ulvec2_dot,\
-  const vkm_vec2*: vkm_vec2_dot,\
-  const vkm_dvec2*: vkm_dvec2_dot,\
-  const vkm_bvec3*: vkm_bvec3_dot,\
-  const vkm_ubvec3*: vkm_ubvec3_dot,\
-  const vkm_svec3*: vkm_svec3_dot,\
-  const vkm_usvec3*: vkm_usvec3_dot,\
-  const vkm_ivec3*: vkm_ivec3_dot,\
-  const vkm_uvec3*: vkm_uvec3_dot,\
-  const vkm_lvec3*: vkm_lvec3_dot,\
-  const vkm_ulvec3*: vkm_ulvec3_dot,\
-  const vkm_vec3*: vkm_vec3_dot,\
-  const vkm_dvec3*: vkm_dvec3_dot,\
-  const vkm_bvec4*: vkm_bvec4_dot,\
-  const vkm_ubvec4*: vkm_ubvec4_dot,\
-  const vkm_svec4*: vkm_svec4_dot,\
-  const vkm_usvec4*: vkm_usvec4_dot,\
-  const vkm_ivec4*: vkm_ivec4_dot,\
-  const vkm_uvec4*: vkm_uvec4_dot,\
-  const vkm_lvec4*: vkm_lvec4_dot,\
-  const vkm_ulvec4*: vkm_ulvec4_dot,\
-  const vkm_vec4*: vkm_vec4_dot,\
-  const vkm_dvec4*: vkm_dvec4_dot\
+  CVKM_VECTOR_TYPES(CVKM_VECTOR_INPUT_ASSOC, CVKM_COMMA, dot)\
 )(a, __VA_ARGS__)
 
 #define vkm_cross(a, b, result) _Generic(result,\
-  vkm_bvec3*: vkm_bvec3_cross,\
-  vkm_ubvec3*: vkm_ubvec3_cross,\
-  vkm_svec3*: vkm_svec3_cross,\
-  vkm_usvec3*: vkm_usvec3_cross,\
-  vkm_ivec3*: vkm_ivec3_cross,\
-  vkm_uvec3*: vkm_uvec3_cross,\
-  vkm_lvec3*: vkm_lvec3_cross,\
-  vkm_ulvec3*: vkm_ulvec3_cross,\
-  vkm_vec3*: vkm_vec3_cross,\
-  vkm_dvec3*: vkm_dvec3_cross\
+  CVKM_VECTOR_TYPES_FOR_DIMENSION(CVKM_VECTOR_OUTPUT_ASSOC, CVKM_COMMA, 3, cross)\
 )(a, b, result)
 
 #define vkm_sqr_magnitude(...) _Generic(__VA_ARGS__,\
-  vkm_bvec2*: vkm_bvec2_sqr_magnitude,\
-  vkm_ubvec2*: vkm_ubvec2_sqr_magnitude,\
-  vkm_svec2*: vkm_svec2_sqr_magnitude,\
-  vkm_usvec2*: vkm_usvec2_sqr_magnitude,\
-  vkm_ivec2*: vkm_ivec2_sqr_magnitude,\
-  vkm_uvec2*: vkm_uvec2_sqr_magnitude,\
-  vkm_lvec2*: vkm_lvec2_sqr_magnitude,\
-  vkm_ulvec2*: vkm_ulvec2_sqr_magnitude,\
-  vkm_vec2*: vkm_vec2_sqr_magnitude,\
-  vkm_dvec2*: vkm_dvec2_sqr_magnitude,\
-  vkm_bvec3*: vkm_bvec3_sqr_magnitude,\
-  vkm_ubvec3*: vkm_ubvec3_sqr_magnitude,\
-  vkm_svec3*: vkm_svec3_sqr_magnitude,\
-  vkm_usvec3*: vkm_usvec3_sqr_magnitude,\
-  vkm_ivec3*: vkm_ivec3_sqr_magnitude,\
-  vkm_uvec3*: vkm_uvec3_sqr_magnitude,\
-  vkm_lvec3*: vkm_lvec3_sqr_magnitude,\
-  vkm_ulvec3*: vkm_ulvec3_sqr_magnitude,\
-  vkm_vec3*: vkm_vec3_sqr_magnitude,\
-  vkm_dvec3*: vkm_dvec3_sqr_magnitude,\
-  vkm_bvec4*: vkm_bvec4_sqr_magnitude,\
-  vkm_ubvec4*: vkm_ubvec4_sqr_magnitude,\
-  vkm_svec4*: vkm_svec4_sqr_magnitude,\
-  vkm_usvec4*: vkm_usvec4_sqr_magnitude,\
-  vkm_ivec4*: vkm_ivec4_sqr_magnitude,\
-  vkm_uvec4*: vkm_uvec4_sqr_magnitude,\
-  vkm_lvec4*: vkm_lvec4_sqr_magnitude,\
-  vkm_ulvec4*: vkm_ulvec4_sqr_magnitude,\
-  vkm_vec4*: vkm_vec4_sqr_magnitude,\
-  vkm_dvec4*: vkm_dvec4_sqr_magnitude,\
+  CVKM_VECTOR_TYPES(CVKM_VECTOR_INPUT_ASSOC, CVKM_COMMA, sqr_magnitude),\
   vkm_quat*: vkm_quat_sqr_magnitude,\
-  const vkm_bvec2*: vkm_bvec2_sqr_magnitude,\
-  const vkm_ubvec2*: vkm_ubvec2_sqr_magnitude,\
-  const vkm_svec2*: vkm_svec2_sqr_magnitude,\
-  const vkm_usvec2*: vkm_usvec2_sqr_magnitude,\
-  const vkm_ivec2*: vkm_ivec2_sqr_magnitude,\
-  const vkm_uvec2*: vkm_uvec2_sqr_magnitude,\
-  const vkm_lvec2*: vkm_lvec2_sqr_magnitude,\
-  const vkm_ulvec2*: vkm_ulvec2_sqr_magnitude,\
-  const vkm_vec2*: vkm_vec2_sqr_magnitude,\
-  const vkm_dvec2*: vkm_dvec2_sqr_magnitude,\
-  const vkm_bvec3*: vkm_bvec3_sqr_magnitude,\
-  const vkm_ubvec3*: vkm_ubvec3_sqr_magnitude,\
-  const vkm_svec3*: vkm_svec3_sqr_magnitude,\
-  const vkm_usvec3*: vkm_usvec3_sqr_magnitude,\
-  const vkm_ivec3*: vkm_ivec3_sqr_magnitude,\
-  const vkm_uvec3*: vkm_uvec3_sqr_magnitude,\
-  const vkm_lvec3*: vkm_lvec3_sqr_magnitude,\
-  const vkm_ulvec3*: vkm_ulvec3_sqr_magnitude,\
-  const vkm_vec3*: vkm_vec3_sqr_magnitude,\
-  const vkm_dvec3*: vkm_dvec3_sqr_magnitude,\
-  const vkm_bvec4*: vkm_bvec4_sqr_magnitude,\
-  const vkm_ubvec4*: vkm_ubvec4_sqr_magnitude,\
-  const vkm_svec4*: vkm_svec4_sqr_magnitude,\
-  const vkm_usvec4*: vkm_usvec4_sqr_magnitude,\
-  const vkm_ivec4*: vkm_ivec4_sqr_magnitude,\
-  const vkm_uvec4*: vkm_uvec4_sqr_magnitude,\
-  const vkm_lvec4*: vkm_lvec4_sqr_magnitude,\
-  const vkm_ulvec4*: vkm_ulvec4_sqr_magnitude,\
-  const vkm_vec4*: vkm_vec4_sqr_magnitude,\
-  const vkm_dvec4*: vkm_dvec4_sqr_magnitude,\
   const vkm_quat*: vkm_quat_sqr_magnitude\
 )(__VA_ARGS__)
 
 #define vkm_magnitude(...) _Generic(__VA_ARGS__,\
-  vkm_bvec2*: vkm_bvec2_magnitude,\
-  vkm_ubvec2*: vkm_ubvec2_magnitude,\
-  vkm_svec2*: vkm_svec2_magnitude,\
-  vkm_usvec2*: vkm_usvec2_magnitude,\
-  vkm_ivec2*: vkm_ivec2_magnitude,\
-  vkm_uvec2*: vkm_uvec2_magnitude,\
-  vkm_lvec2*: vkm_lvec2_magnitude,\
-  vkm_ulvec2*: vkm_ulvec2_magnitude,\
-  vkm_vec2*: vkm_vec2_magnitude,\
-  vkm_dvec2*: vkm_dvec2_magnitude,\
-  vkm_bvec3*: vkm_bvec3_magnitude,\
-  vkm_ubvec3*: vkm_ubvec3_magnitude,\
-  vkm_svec3*: vkm_svec3_magnitude,\
-  vkm_usvec3*: vkm_usvec3_magnitude,\
-  vkm_ivec3*: vkm_ivec3_magnitude,\
-  vkm_uvec3*: vkm_uvec3_magnitude,\
-  vkm_lvec3*: vkm_lvec3_magnitude,\
-  vkm_ulvec3*: vkm_ulvec3_magnitude,\
-  vkm_vec3*: vkm_vec3_magnitude,\
-  vkm_dvec3*: vkm_dvec3_magnitude,\
-  vkm_bvec4*: vkm_bvec4_magnitude,\
-  vkm_ubvec4*: vkm_ubvec4_magnitude,\
-  vkm_svec4*: vkm_svec4_magnitude,\
-  vkm_usvec4*: vkm_usvec4_magnitude,\
-  vkm_ivec4*: vkm_ivec4_magnitude,\
-  vkm_uvec4*: vkm_uvec4_magnitude,\
-  vkm_lvec4*: vkm_lvec4_magnitude,\
-  vkm_ulvec4*: vkm_ulvec4_magnitude,\
-  vkm_vec4*: vkm_vec4_magnitude,\
-  vkm_dvec4*: vkm_dvec4_magnitude,\
+  CVKM_VECTOR_TYPES(CVKM_VECTOR_INPUT_ASSOC, CVKM_COMMA, magnitude),\
   vkm_quat*: vkm_quat_magnitude,\
-  const vkm_bvec2*: vkm_bvec2_magnitude,\
-  const vkm_ubvec2*: vkm_ubvec2_magnitude,\
-  const vkm_svec2*: vkm_svec2_magnitude,\
-  const vkm_usvec2*: vkm_usvec2_magnitude,\
-  const vkm_ivec2*: vkm_ivec2_magnitude,\
-  const vkm_uvec2*: vkm_uvec2_magnitude,\
-  const vkm_lvec2*: vkm_lvec2_magnitude,\
-  const vkm_ulvec2*: vkm_ulvec2_magnitude,\
-  const vkm_vec2*: vkm_vec2_magnitude,\
-  const vkm_dvec2*: vkm_dvec2_magnitude,\
-  const vkm_bvec3*: vkm_bvec3_magnitude,\
-  const vkm_ubvec3*: vkm_ubvec3_magnitude,\
-  const vkm_svec3*: vkm_svec3_magnitude,\
-  const vkm_usvec3*: vkm_usvec3_magnitude,\
-  const vkm_ivec3*: vkm_ivec3_magnitude,\
-  const vkm_uvec3*: vkm_uvec3_magnitude,\
-  const vkm_lvec3*: vkm_lvec3_magnitude,\
-  const vkm_ulvec3*: vkm_ulvec3_magnitude,\
-  const vkm_vec3*: vkm_vec3_magnitude,\
-  const vkm_dvec3*: vkm_dvec3_magnitude,\
-  const vkm_bvec4*: vkm_bvec4_magnitude,\
-  const vkm_ubvec4*: vkm_ubvec4_magnitude,\
-  const vkm_svec4*: vkm_svec4_magnitude,\
-  const vkm_usvec4*: vkm_usvec4_magnitude,\
-  const vkm_ivec4*: vkm_ivec4_magnitude,\
-  const vkm_uvec4*: vkm_uvec4_magnitude,\
-  const vkm_lvec4*: vkm_lvec4_magnitude,\
-  const vkm_ulvec4*: vkm_ulvec4_magnitude,\
-  const vkm_vec4*: vkm_vec4_magnitude,\
-  const vkm_dvec4*: vkm_dvec4_magnitude,\
   const vkm_quat*: vkm_quat_magnitude\
 )(__VA_ARGS__)
 
@@ -2397,36 +1629,7 @@ static void vkm_mat4_transpose(const vkm_mat4* mat, vkm_mat4* result) {
 )(vec, result)
 
 #define vkm_clear(vec) _Generic(vec,\
-  vkm_bvec2*: vkm_bvec2_clear,\
-  vkm_ubvec2*: vkm_ubvec2_clear,\
-  vkm_svec2*: vkm_svec2_clear,\
-  vkm_usvec2*: vkm_usvec2_clear,\
-  vkm_ivec2*: vkm_ivec2_clear,\
-  vkm_uvec2*: vkm_uvec2_clear,\
-  vkm_lvec2*: vkm_lvec2_clear,\
-  vkm_ulvec2*: vkm_ulvec2_clear,\
-  vkm_vec2*: vkm_vec2_clear,\
-  vkm_dvec2*: vkm_dvec2_clear,\
-  vkm_bvec3*: vkm_bvec3_clear,\
-  vkm_ubvec3*: vkm_ubvec3_clear,\
-  vkm_svec3*: vkm_svec3_clear,\
-  vkm_usvec3*: vkm_usvec3_clear,\
-  vkm_ivec3*: vkm_ivec3_clear,\
-  vkm_uvec3*: vkm_uvec3_clear,\
-  vkm_lvec3*: vkm_lvec3_clear,\
-  vkm_ulvec3*: vkm_ulvec3_clear,\
-  vkm_vec3*: vkm_vec3_clear,\
-  vkm_dvec3*: vkm_dvec3_clear,\
-  vkm_bvec4*: vkm_bvec4_clear,\
-  vkm_ubvec4*: vkm_ubvec4_clear,\
-  vkm_svec4*: vkm_svec4_clear,\
-  vkm_usvec4*: vkm_usvec4_clear,\
-  vkm_ivec4*: vkm_ivec4_clear,\
-  vkm_uvec4*: vkm_uvec4_clear,\
-  vkm_lvec4*: vkm_lvec4_clear,\
-  vkm_ulvec4*: vkm_ulvec4_clear,\
-  vkm_vec4*: vkm_vec4_clear,\
-  vkm_dvec4*: vkm_dvec4_clear\
+  CVKM_VECTOR_TYPES(CVKM_VECTOR_OUTPUT_ASSOC, CVKM_COMMA, clear)\
 )(vec)
 
 #define vkm_invert(a, result) _Generic(result,\
@@ -2456,391 +1659,60 @@ static void vkm_mat4_transpose(const vkm_mat4* mat, vkm_mat4* result) {
   vkm_mat4*: vkm_mat4_transpose\
 )(mat, result)
 
-#define CVKM_VEC2_LOGICAL_OPERATION(type, operation, operator) static bool vkm_##type##_##operation(\
-const vkm_##type* a,\
-const vkm_##type* b\
-) {\
-  return a->x operator b->x && a->y operator b->y;\
-}
+#define CVKM_COMPARE_COMPONENT(member, a, b, operator) && (a)->member operator (b)->member
 
-#define CVKM_VEC2_LOGICAL_OPERATIONS(type) CVKM_VEC2_LOGICAL_OPERATION(type, eq, ==)\
-CVKM_VEC2_LOGICAL_OPERATION(type, lt, <)\
-CVKM_VEC2_LOGICAL_OPERATION(type, gt, >)\
-CVKM_VEC2_LOGICAL_OPERATION(type, le, <=)\
-CVKM_VEC2_LOGICAL_OPERATION(type, ge, >=)
-
-CVKM_VEC2_LOGICAL_OPERATIONS(bvec2)
-CVKM_VEC2_LOGICAL_OPERATIONS(ubvec2)
-CVKM_VEC2_LOGICAL_OPERATIONS(svec2)
-CVKM_VEC2_LOGICAL_OPERATIONS(usvec2)
-CVKM_VEC2_LOGICAL_OPERATIONS(ivec2)
-CVKM_VEC2_LOGICAL_OPERATIONS(uvec2)
-CVKM_VEC2_LOGICAL_OPERATIONS(lvec2)
-CVKM_VEC2_LOGICAL_OPERATIONS(ulvec2)
-CVKM_VEC2_LOGICAL_OPERATIONS(vec2)
-CVKM_VEC2_LOGICAL_OPERATIONS(dvec2)
-
-#define CVKM_VEC3_LOGICAL_OPERATION(type, operation, operator) static bool vkm_##type##_##operation(\
+#define CVKM_VEC_LOGICAL_OPERATION(dim, type, operation, operator) static bool vkm_##type##_##operation(\
   const vkm_##type* a,\
   const vkm_##type* b\
 ) {\
-  return a->x operator b->x && a->y operator b->y && a->z operator b->z;\
+  return true CVKM_VECTOR_COMPONENTS_##dim(CVKM_COMPARE_COMPONENT, a, b, operator);\
 }
 
-#define CVKM_VEC3_LOGICAL_OPERATIONS(type) CVKM_VEC3_LOGICAL_OPERATION(type, eq, ==)\
-  CVKM_VEC3_LOGICAL_OPERATION(type, lt, <)\
-  CVKM_VEC3_LOGICAL_OPERATION(type, gt, >)\
-  CVKM_VEC3_LOGICAL_OPERATION(type, le, <=)\
-  CVKM_VEC3_LOGICAL_OPERATION(type, ge, >=)
+#define CVKM_VEC_LOGICAL_OPERATIONS(dim, type) \
+  CVKM_VEC_LOGICAL_OPERATION(dim, type, eq, ==)\
+  CVKM_VEC_LOGICAL_OPERATION(dim, type, lt, <)\
+  CVKM_VEC_LOGICAL_OPERATION(dim, type, gt, >)\
+  CVKM_VEC_LOGICAL_OPERATION(dim, type, le, <=)\
+  CVKM_VEC_LOGICAL_OPERATION(dim, type, ge, >=)
 
-CVKM_VEC3_LOGICAL_OPERATIONS(bvec3)
-CVKM_VEC3_LOGICAL_OPERATIONS(ubvec3)
-CVKM_VEC3_LOGICAL_OPERATIONS(svec3)
-CVKM_VEC3_LOGICAL_OPERATIONS(usvec3)
-CVKM_VEC3_LOGICAL_OPERATIONS(ivec3)
-CVKM_VEC3_LOGICAL_OPERATIONS(uvec3)
-CVKM_VEC3_LOGICAL_OPERATIONS(lvec3)
-CVKM_VEC3_LOGICAL_OPERATIONS(ulvec3)
-CVKM_VEC3_LOGICAL_OPERATIONS(vec3)
-CVKM_VEC3_LOGICAL_OPERATIONS(dvec3)
+#define CVKM_DEFINE_VECTOR_COMPARISONS(vec_type, scalar_type, dim) CVKM_VEC_LOGICAL_OPERATIONS(dim, vec_type)
 
-#define CVKM_VEC4_LOGICAL_OPERATION(type, operation, operator) static bool vkm_##type##_##operation(\
-  const vkm_##type* a,\
-  const vkm_##type* b\
-) {\
-  return a->x operator b->x && a->y operator b->y && a->z operator b->z && a->w operator b->w;\
-}
+#define CVKM_VEC2_LOGICAL_OPERATION(type, operation, operator) CVKM_VEC_LOGICAL_OPERATION(2, type, operation, operator)
 
-#define CVKM_VEC4_LOGICAL_OPERATIONS(type) CVKM_VEC4_LOGICAL_OPERATION(type, eq, ==)\
-CVKM_VEC4_LOGICAL_OPERATION(type, lt, <)\
-CVKM_VEC4_LOGICAL_OPERATION(type, gt, >)\
-CVKM_VEC4_LOGICAL_OPERATION(type, le, <=)\
-CVKM_VEC4_LOGICAL_OPERATION(type, ge, >=)
+#define CVKM_VEC2_LOGICAL_OPERATIONS(type) CVKM_VEC_LOGICAL_OPERATIONS(2, type)
 
-CVKM_VEC4_LOGICAL_OPERATIONS(bvec4)
-CVKM_VEC4_LOGICAL_OPERATIONS(ubvec4)
-CVKM_VEC4_LOGICAL_OPERATIONS(svec4)
-CVKM_VEC4_LOGICAL_OPERATIONS(usvec4)
-CVKM_VEC4_LOGICAL_OPERATIONS(ivec4)
-CVKM_VEC4_LOGICAL_OPERATIONS(uvec4)
-CVKM_VEC4_LOGICAL_OPERATIONS(lvec4)
-CVKM_VEC4_LOGICAL_OPERATIONS(ulvec4)
-CVKM_VEC4_LOGICAL_OPERATIONS(vec4)
-CVKM_VEC4_LOGICAL_OPERATIONS(dvec4)
+CVKM_VECTOR_TYPES_FOR_DIMENSION(CVKM_DEFINE_VECTOR_COMPARISONS, CVKM_NO_SEPARATOR, 2, 2)
+
+#define CVKM_VEC3_LOGICAL_OPERATION(type, operation, operator) CVKM_VEC_LOGICAL_OPERATION(3, type, operation, operator)
+
+#define CVKM_VEC3_LOGICAL_OPERATIONS(type) CVKM_VEC_LOGICAL_OPERATIONS(3, type)
+
+CVKM_VECTOR_TYPES_FOR_DIMENSION(CVKM_DEFINE_VECTOR_COMPARISONS, CVKM_NO_SEPARATOR, 3, 3)
+
+#define CVKM_VEC4_LOGICAL_OPERATION(type, operation, operator) CVKM_VEC_LOGICAL_OPERATION(4, type, operation, operator)
+
+#define CVKM_VEC4_LOGICAL_OPERATIONS(type) CVKM_VEC_LOGICAL_OPERATIONS(4, type)
+
+CVKM_VECTOR_TYPES_FOR_DIMENSION(CVKM_DEFINE_VECTOR_COMPARISONS, CVKM_NO_SEPARATOR, 4, 4)
 
 #define vkm_eq(a, ...) _Generic(a,\
-  vkm_bvec2*: vkm_bvec2_eq,\
-  vkm_ubvec2*: vkm_ubvec2_eq,\
-  vkm_svec2*: vkm_svec2_eq,\
-  vkm_usvec2*: vkm_usvec2_eq,\
-  vkm_ivec2*: vkm_ivec2_eq,\
-  vkm_uvec2*: vkm_uvec2_eq,\
-  vkm_lvec2*: vkm_lvec2_eq,\
-  vkm_ulvec2*: vkm_ulvec2_eq,\
-  vkm_vec2*: vkm_vec2_eq,\
-  vkm_dvec2*: vkm_dvec2_eq,\
-  vkm_bvec3*: vkm_bvec3_eq,\
-  vkm_ubvec3*: vkm_ubvec3_eq,\
-  vkm_svec3*: vkm_svec3_eq,\
-  vkm_usvec3*: vkm_usvec3_eq,\
-  vkm_ivec3*: vkm_ivec3_eq,\
-  vkm_uvec3*: vkm_uvec3_eq,\
-  vkm_lvec3*: vkm_lvec3_eq,\
-  vkm_ulvec3*: vkm_ulvec3_eq,\
-  vkm_vec3*: vkm_vec3_eq,\
-  vkm_dvec3*: vkm_dvec3_eq,\
-  vkm_bvec4*: vkm_bvec4_eq,\
-  vkm_ubvec4*: vkm_ubvec4_eq,\
-  vkm_svec4*: vkm_svec4_eq,\
-  vkm_usvec4*: vkm_usvec4_eq,\
-  vkm_ivec4*: vkm_ivec4_eq,\
-  vkm_uvec4*: vkm_uvec4_eq,\
-  vkm_lvec4*: vkm_lvec4_eq,\
-  vkm_ulvec4*: vkm_ulvec4_eq,\
-  vkm_vec4*: vkm_vec4_eq,\
-  vkm_dvec4*: vkm_dvec4_eq,\
-  const vkm_bvec2*: vkm_bvec2_eq,\
-  const vkm_ubvec2*: vkm_ubvec2_eq,\
-  const vkm_svec2*: vkm_svec2_eq,\
-  const vkm_usvec2*: vkm_usvec2_eq,\
-  const vkm_ivec2*: vkm_ivec2_eq,\
-  const vkm_uvec2*: vkm_uvec2_eq,\
-  const vkm_lvec2*: vkm_lvec2_eq,\
-  const vkm_ulvec2*: vkm_ulvec2_eq,\
-  const vkm_vec2*: vkm_vec2_eq,\
-  const vkm_dvec2*: vkm_dvec2_eq,\
-  const vkm_bvec3*: vkm_bvec3_eq,\
-  const vkm_ubvec3*: vkm_ubvec3_eq,\
-  const vkm_svec3*: vkm_svec3_eq,\
-  const vkm_usvec3*: vkm_usvec3_eq,\
-  const vkm_ivec3*: vkm_ivec3_eq,\
-  const vkm_uvec3*: vkm_uvec3_eq,\
-  const vkm_lvec3*: vkm_lvec3_eq,\
-  const vkm_ulvec3*: vkm_ulvec3_eq,\
-  const vkm_vec3*: vkm_vec3_eq,\
-  const vkm_dvec3*: vkm_dvec3_eq,\
-  const vkm_bvec4*: vkm_bvec4_eq,\
-  const vkm_ubvec4*: vkm_ubvec4_eq,\
-  const vkm_svec4*: vkm_svec4_eq,\
-  const vkm_usvec4*: vkm_usvec4_eq,\
-  const vkm_ivec4*: vkm_ivec4_eq,\
-  const vkm_uvec4*: vkm_uvec4_eq,\
-  const vkm_lvec4*: vkm_lvec4_eq,\
-  const vkm_ulvec4*: vkm_ulvec4_eq,\
-  const vkm_vec4*: vkm_vec4_eq,\
-  const vkm_dvec4*: vkm_dvec4_eq\
+  CVKM_VECTOR_TYPES(CVKM_VECTOR_INPUT_ASSOC, CVKM_COMMA, eq)\
 )(a, __VA_ARGS__)
 
 #define vkm_lt(a, ...) _Generic(a,\
-  vkm_bvec2*: vkm_bvec2_lt,\
-  vkm_ubvec2*: vkm_ubvec2_lt,\
-  vkm_svec2*: vkm_svec2_lt,\
-  vkm_usvec2*: vkm_usvec2_lt,\
-  vkm_ivec2*: vkm_ivec2_lt,\
-  vkm_uvec2*: vkm_uvec2_lt,\
-  vkm_lvec2*: vkm_lvec2_lt,\
-  vkm_ulvec2*: vkm_ulvec2_lt,\
-  vkm_vec2*: vkm_vec2_lt,\
-  vkm_dvec2*: vkm_dvec2_lt,\
-  vkm_bvec3*: vkm_bvec3_lt,\
-  vkm_ubvec3*: vkm_ubvec3_lt,\
-  vkm_svec3*: vkm_svec3_lt,\
-  vkm_usvec3*: vkm_usvec3_lt,\
-  vkm_ivec3*: vkm_ivec3_lt,\
-  vkm_uvec3*: vkm_uvec3_lt,\
-  vkm_lvec3*: vkm_lvec3_lt,\
-  vkm_ulvec3*: vkm_ulvec3_lt,\
-  vkm_vec3*: vkm_vec3_lt,\
-  vkm_dvec3*: vkm_dvec3_lt,\
-  vkm_bvec4*: vkm_bvec4_lt,\
-  vkm_ubvec4*: vkm_ubvec4_lt,\
-  vkm_svec4*: vkm_svec4_lt,\
-  vkm_usvec4*: vkm_usvec4_lt,\
-  vkm_ivec4*: vkm_ivec4_lt,\
-  vkm_uvec4*: vkm_uvec4_lt,\
-  vkm_lvec4*: vkm_lvec4_lt,\
-  vkm_ulvec4*: vkm_ulvec4_lt,\
-  vkm_vec4*: vkm_vec4_lt,\
-  vkm_dvec4*: vkm_dvec4_lt,\
-  const vkm_bvec2*: vkm_bvec2_lt,\
-  const vkm_ubvec2*: vkm_ubvec2_lt,\
-  const vkm_svec2*: vkm_svec2_lt,\
-  const vkm_usvec2*: vkm_usvec2_lt,\
-  const vkm_ivec2*: vkm_ivec2_lt,\
-  const vkm_uvec2*: vkm_uvec2_lt,\
-  const vkm_lvec2*: vkm_lvec2_lt,\
-  const vkm_ulvec2*: vkm_ulvec2_lt,\
-  const vkm_vec2*: vkm_vec2_lt,\
-  const vkm_dvec2*: vkm_dvec2_lt,\
-  const vkm_bvec3*: vkm_bvec3_lt,\
-  const vkm_ubvec3*: vkm_ubvec3_lt,\
-  const vkm_svec3*: vkm_svec3_lt,\
-  const vkm_usvec3*: vkm_usvec3_lt,\
-  const vkm_ivec3*: vkm_ivec3_lt,\
-  const vkm_uvec3*: vkm_uvec3_lt,\
-  const vkm_lvec3*: vkm_lvec3_lt,\
-  const vkm_ulvec3*: vkm_ulvec3_lt,\
-  const vkm_vec3*: vkm_vec3_lt,\
-  const vkm_dvec3*: vkm_dvec3_lt,\
-  const vkm_bvec4*: vkm_bvec4_lt,\
-  const vkm_ubvec4*: vkm_ubvec4_lt,\
-  const vkm_svec4*: vkm_svec4_lt,\
-  const vkm_usvec4*: vkm_usvec4_lt,\
-  const vkm_ivec4*: vkm_ivec4_lt,\
-  const vkm_uvec4*: vkm_uvec4_lt,\
-  const vkm_lvec4*: vkm_lvec4_lt,\
-  const vkm_ulvec4*: vkm_ulvec4_lt,\
-  const vkm_vec4*: vkm_vec4_lt,\
-  const vkm_dvec4*: vkm_dvec4_lt\
+  CVKM_VECTOR_TYPES(CVKM_VECTOR_INPUT_ASSOC, CVKM_COMMA, lt)\
 )(a, __VA_ARGS__)
 
 #define vkm_gt(a, ...) _Generic(a,\
-  vkm_bvec2*: vkm_bvec2_gt,\
-  vkm_ubvec2*: vkm_ubvec2_gt,\
-  vkm_svec2*: vkm_svec2_gt,\
-  vkm_usvec2*: vkm_usvec2_gt,\
-  vkm_ivec2*: vkm_ivec2_gt,\
-  vkm_uvec2*: vkm_uvec2_gt,\
-  vkm_lvec2*: vkm_lvec2_gt,\
-  vkm_ulvec2*: vkm_ulvec2_gt,\
-  vkm_vec2*: vkm_vec2_gt,\
-  vkm_dvec2*: vkm_dvec2_gt,\
-  vkm_bvec3*: vkm_bvec3_gt,\
-  vkm_ubvec3*: vkm_ubvec3_gt,\
-  vkm_svec3*: vkm_svec3_gt,\
-  vkm_usvec3*: vkm_usvec3_gt,\
-  vkm_ivec3*: vkm_ivec3_gt,\
-  vkm_uvec3*: vkm_uvec3_gt,\
-  vkm_lvec3*: vkm_lvec3_gt,\
-  vkm_ulvec3*: vkm_ulvec3_gt,\
-  vkm_vec3*: vkm_vec3_gt,\
-  vkm_dvec3*: vkm_dvec3_gt,\
-  vkm_bvec4*: vkm_bvec4_gt,\
-  vkm_ubvec4*: vkm_ubvec4_gt,\
-  vkm_svec4*: vkm_svec4_gt,\
-  vkm_usvec4*: vkm_usvec4_gt,\
-  vkm_ivec4*: vkm_ivec4_gt,\
-  vkm_uvec4*: vkm_uvec4_gt,\
-  vkm_lvec4*: vkm_lvec4_gt,\
-  vkm_ulvec4*: vkm_ulvec4_gt,\
-  vkm_vec4*: vkm_vec4_gt,\
-  vkm_dvec4*: vkm_dvec4_gt,\
-  const vkm_bvec2*: vkm_bvec2_gt,\
-  const vkm_ubvec2*: vkm_ubvec2_gt,\
-  const vkm_svec2*: vkm_svec2_gt,\
-  const vkm_usvec2*: vkm_usvec2_gt,\
-  const vkm_ivec2*: vkm_ivec2_gt,\
-  const vkm_uvec2*: vkm_uvec2_gt,\
-  const vkm_lvec2*: vkm_lvec2_gt,\
-  const vkm_ulvec2*: vkm_ulvec2_gt,\
-  const vkm_vec2*: vkm_vec2_gt,\
-  const vkm_dvec2*: vkm_dvec2_gt,\
-  const vkm_bvec3*: vkm_bvec3_gt,\
-  const vkm_ubvec3*: vkm_ubvec3_gt,\
-  const vkm_svec3*: vkm_svec3_gt,\
-  const vkm_usvec3*: vkm_usvec3_gt,\
-  const vkm_ivec3*: vkm_ivec3_gt,\
-  const vkm_uvec3*: vkm_uvec3_gt,\
-  const vkm_lvec3*: vkm_lvec3_gt,\
-  const vkm_ulvec3*: vkm_ulvec3_gt,\
-  const vkm_vec3*: vkm_vec3_gt,\
-  const vkm_dvec3*: vkm_dvec3_gt,\
-  const vkm_bvec4*: vkm_bvec4_gt,\
-  const vkm_ubvec4*: vkm_ubvec4_gt,\
-  const vkm_svec4*: vkm_svec4_gt,\
-  const vkm_usvec4*: vkm_usvec4_gt,\
-  const vkm_ivec4*: vkm_ivec4_gt,\
-  const vkm_uvec4*: vkm_uvec4_gt,\
-  const vkm_lvec4*: vkm_lvec4_gt,\
-  const vkm_ulvec4*: vkm_ulvec4_gt,\
-  const vkm_vec4*: vkm_vec4_gt,\
-  const vkm_dvec4*: vkm_dvec4_gt\
+  CVKM_VECTOR_TYPES(CVKM_VECTOR_INPUT_ASSOC, CVKM_COMMA, gt)\
 )(a, __VA_ARGS__)
 
 #define vkm_le(a, ...) _Generic(a,\
-  vkm_bvec2*: vkm_bvec2_le,\
-  vkm_ubvec2*: vkm_ubvec2_le,\
-  vkm_svec2*: vkm_svec2_le,\
-  vkm_usvec2*: vkm_usvec2_le,\
-  vkm_ivec2*: vkm_ivec2_le,\
-  vkm_uvec2*: vkm_uvec2_le,\
-  vkm_lvec2*: vkm_lvec2_le,\
-  vkm_ulvec2*: vkm_ulvec2_le,\
-  vkm_vec2*: vkm_vec2_le,\
-  vkm_dvec2*: vkm_dvec2_le,\
-  vkm_bvec3*: vkm_bvec3_le,\
-  vkm_ubvec3*: vkm_ubvec3_le,\
-  vkm_svec3*: vkm_svec3_le,\
-  vkm_usvec3*: vkm_usvec3_le,\
-  vkm_ivec3*: vkm_ivec3_le,\
-  vkm_uvec3*: vkm_uvec3_le,\
-  vkm_lvec3*: vkm_lvec3_le,\
-  vkm_ulvec3*: vkm_ulvec3_le,\
-  vkm_vec3*: vkm_vec3_le,\
-  vkm_dvec3*: vkm_dvec3_le,\
-  vkm_bvec4*: vkm_bvec4_le,\
-  vkm_ubvec4*: vkm_ubvec4_le,\
-  vkm_svec4*: vkm_svec4_le,\
-  vkm_usvec4*: vkm_usvec4_le,\
-  vkm_ivec4*: vkm_ivec4_le,\
-  vkm_uvec4*: vkm_uvec4_le,\
-  vkm_lvec4*: vkm_lvec4_le,\
-  vkm_ulvec4*: vkm_ulvec4_le,\
-  vkm_vec4*: vkm_vec4_le,\
-  vkm_dvec4*: vkm_dvec4_le,\
-  const vkm_bvec2*: vkm_bvec2_le,\
-  const vkm_ubvec2*: vkm_ubvec2_le,\
-  const vkm_svec2*: vkm_svec2_le,\
-  const vkm_usvec2*: vkm_usvec2_le,\
-  const vkm_ivec2*: vkm_ivec2_le,\
-  const vkm_uvec2*: vkm_uvec2_le,\
-  const vkm_lvec2*: vkm_lvec2_le,\
-  const vkm_ulvec2*: vkm_ulvec2_le,\
-  const vkm_vec2*: vkm_vec2_le,\
-  const vkm_dvec2*: vkm_dvec2_le,\
-  const vkm_bvec3*: vkm_bvec3_le,\
-  const vkm_ubvec3*: vkm_ubvec3_le,\
-  const vkm_svec3*: vkm_svec3_le,\
-  const vkm_usvec3*: vkm_usvec3_le,\
-  const vkm_ivec3*: vkm_ivec3_le,\
-  const vkm_uvec3*: vkm_uvec3_le,\
-  const vkm_lvec3*: vkm_lvec3_le,\
-  const vkm_ulvec3*: vkm_ulvec3_le,\
-  const vkm_vec3*: vkm_vec3_le,\
-  const vkm_dvec3*: vkm_dvec3_le,\
-  const vkm_bvec4*: vkm_bvec4_le,\
-  const vkm_ubvec4*: vkm_ubvec4_le,\
-  const vkm_svec4*: vkm_svec4_le,\
-  const vkm_usvec4*: vkm_usvec4_le,\
-  const vkm_ivec4*: vkm_ivec4_le,\
-  const vkm_uvec4*: vkm_uvec4_le,\
-  const vkm_lvec4*: vkm_lvec4_le,\
-  const vkm_ulvec4*: vkm_ulvec4_le,\
-  const vkm_vec4*: vkm_vec4_le,\
-  const vkm_dvec4*: vkm_dvec4_le\
+  CVKM_VECTOR_TYPES(CVKM_VECTOR_INPUT_ASSOC, CVKM_COMMA, le)\
 )(a, __VA_ARGS__)
 
 #define vkm_ge(a, ...) _Generic(a,\
-  vkm_bvec2*: vkm_bvec2_ge,\
-  vkm_ubvec2*: vkm_ubvec2_ge,\
-  vkm_svec2*: vkm_svec2_ge,\
-  vkm_usvec2*: vkm_usvec2_ge,\
-  vkm_ivec2*: vkm_ivec2_ge,\
-  vkm_uvec2*: vkm_uvec2_ge,\
-  vkm_lvec2*: vkm_lvec2_ge,\
-  vkm_ulvec2*: vkm_ulvec2_ge,\
-  vkm_vec2*: vkm_vec2_ge,\
-  vkm_dvec2*: vkm_dvec2_ge,\
-  vkm_bvec3*: vkm_bvec3_ge,\
-  vkm_ubvec3*: vkm_ubvec3_ge,\
-  vkm_svec3*: vkm_svec3_ge,\
-  vkm_usvec3*: vkm_usvec3_ge,\
-  vkm_ivec3*: vkm_ivec3_ge,\
-  vkm_uvec3*: vkm_uvec3_ge,\
-  vkm_lvec3*: vkm_lvec3_ge,\
-  vkm_ulvec3*: vkm_ulvec3_ge,\
-  vkm_vec3*: vkm_vec3_ge,\
-  vkm_dvec3*: vkm_dvec3_ge,\
-  vkm_bvec4*: vkm_bvec4_ge,\
-  vkm_ubvec4*: vkm_ubvec4_ge,\
-  vkm_svec4*: vkm_svec4_ge,\
-  vkm_usvec4*: vkm_usvec4_ge,\
-  vkm_ivec4*: vkm_ivec4_ge,\
-  vkm_uvec4*: vkm_uvec4_ge,\
-  vkm_lvec4*: vkm_lvec4_ge,\
-  vkm_ulvec4*: vkm_ulvec4_ge,\
-  vkm_vec4*: vkm_vec4_ge,\
-  vkm_dvec4*: vkm_dvec4_ge,\
-  const vkm_bvec2*: vkm_bvec2_ge,\
-  const vkm_ubvec2*: vkm_ubvec2_ge,\
-  const vkm_svec2*: vkm_svec2_ge,\
-  const vkm_usvec2*: vkm_usvec2_ge,\
-  const vkm_ivec2*: vkm_ivec2_ge,\
-  const vkm_uvec2*: vkm_uvec2_ge,\
-  const vkm_lvec2*: vkm_lvec2_ge,\
-  const vkm_ulvec2*: vkm_ulvec2_ge,\
-  const vkm_vec2*: vkm_vec2_ge,\
-  const vkm_dvec2*: vkm_dvec2_ge,\
-  const vkm_bvec3*: vkm_bvec3_ge,\
-  const vkm_ubvec3*: vkm_ubvec3_ge,\
-  const vkm_svec3*: vkm_svec3_ge,\
-  const vkm_usvec3*: vkm_usvec3_ge,\
-  const vkm_ivec3*: vkm_ivec3_ge,\
-  const vkm_uvec3*: vkm_uvec3_ge,\
-  const vkm_lvec3*: vkm_lvec3_ge,\
-  const vkm_ulvec3*: vkm_ulvec3_ge,\
-  const vkm_vec3*: vkm_vec3_ge,\
-  const vkm_dvec3*: vkm_dvec3_ge,\
-  const vkm_bvec4*: vkm_bvec4_ge,\
-  const vkm_ubvec4*: vkm_ubvec4_ge,\
-  const vkm_svec4*: vkm_svec4_ge,\
-  const vkm_usvec4*: vkm_usvec4_ge,\
-  const vkm_ivec4*: vkm_ivec4_ge,\
-  const vkm_uvec4*: vkm_uvec4_ge,\
-  const vkm_lvec4*: vkm_lvec4_ge,\
-  const vkm_ulvec4*: vkm_ulvec4_ge,\
-  const vkm_vec4*: vkm_vec4_ge,\
-  const vkm_dvec4*: vkm_dvec4_ge\
+  CVKM_VECTOR_TYPES(CVKM_VECTOR_INPUT_ASSOC, CVKM_COMMA, ge)\
 )(a, __VA_ARGS__)
 
 static void vkm_orthogonal_lh_zo(
@@ -3031,117 +1903,83 @@ static void vkm_perspective_rh_no(
 #define vkm_perspective vkm_perspective_rh_no
 #endif
 
+// Combine the first three columns for rotation and affine products.
+static void cvkm_mat4_mul_column3(const vkm_mat4* a, const vkm_vec4* b, vkm_vec4* result) {
+  vkm_vec4_mul_scalar(a->columns, b->x, result);
+  vkm_vec4_muladd_scalar(a->columns + 1, b->y, result);
+  vkm_vec4_muladd_scalar(a->columns + 2, b->z, result);
+}
+
 static void vkm_mat4_mul(const vkm_mat4* a, const vkm_mat4* b, vkm_mat4* result) {
-  const vkm_mat4 a_copy = *a, b_copy = *b;
-
-  result->m00 = a_copy.m00 * b_copy.m00 + a_copy.m10 * b_copy.m01 + a_copy.m20 * b_copy.m02 + a_copy.m30 * b_copy.m03;
-  result->m01 = a_copy.m01 * b_copy.m00 + a_copy.m11 * b_copy.m01 + a_copy.m21 * b_copy.m02 + a_copy.m31 * b_copy.m03;
-  result->m02 = a_copy.m02 * b_copy.m00 + a_copy.m12 * b_copy.m01 + a_copy.m22 * b_copy.m02 + a_copy.m32 * b_copy.m03;
-  result->m03 = a_copy.m03 * b_copy.m00 + a_copy.m13 * b_copy.m01 + a_copy.m23 * b_copy.m02 + a_copy.m33 * b_copy.m03;
-
-  result->m10 = a_copy.m00 * b_copy.m10 + a_copy.m10 * b_copy.m11 + a_copy.m20 * b_copy.m12 + a_copy.m30 * b_copy.m13;
-  result->m11 = a_copy.m01 * b_copy.m10 + a_copy.m11 * b_copy.m11 + a_copy.m21 * b_copy.m12 + a_copy.m31 * b_copy.m13;
-  result->m12 = a_copy.m02 * b_copy.m10 + a_copy.m12 * b_copy.m11 + a_copy.m22 * b_copy.m12 + a_copy.m32 * b_copy.m13;
-  result->m13 = a_copy.m03 * b_copy.m10 + a_copy.m13 * b_copy.m11 + a_copy.m23 * b_copy.m12 + a_copy.m33 * b_copy.m13;
-
-  result->m20 = a_copy.m00 * b_copy.m20 + a_copy.m10 * b_copy.m21 + a_copy.m20 * b_copy.m22 + a_copy.m30 * b_copy.m23;
-  result->m21 = a_copy.m01 * b_copy.m20 + a_copy.m11 * b_copy.m21 + a_copy.m21 * b_copy.m22 + a_copy.m31 * b_copy.m23;
-  result->m22 = a_copy.m02 * b_copy.m20 + a_copy.m12 * b_copy.m21 + a_copy.m22 * b_copy.m22 + a_copy.m32 * b_copy.m23;
-  result->m23 = a_copy.m03 * b_copy.m20 + a_copy.m13 * b_copy.m21 + a_copy.m23 * b_copy.m22 + a_copy.m33 * b_copy.m23;
-
-  result->m30 = a_copy.m00 * b_copy.m30 + a_copy.m10 * b_copy.m31 + a_copy.m20 * b_copy.m32 + a_copy.m30 * b_copy.m33;
-  result->m31 = a_copy.m01 * b_copy.m30 + a_copy.m11 * b_copy.m31 + a_copy.m21 * b_copy.m32 + a_copy.m31 * b_copy.m33;
-  result->m32 = a_copy.m02 * b_copy.m30 + a_copy.m12 * b_copy.m31 + a_copy.m22 * b_copy.m32 + a_copy.m32 * b_copy.m33;
-  result->m33 = a_copy.m03 * b_copy.m30 + a_copy.m13 * b_copy.m31 + a_copy.m23 * b_copy.m32 + a_copy.m33 * b_copy.m33;
+  vkm_mat4 product;
+  for (int column = 0; column < 4; ++column) {
+    cvkm_mat4_mul_column3(a, b->columns + column, product.columns + column);
+    vkm_vec4_muladd_scalar(a->columns + 3, b->columns[column].w, product.columns + column);
+  }
+  *result = product;
 }
 
 static void vkm_mat4_mul_transform(const vkm_mat4* a, const vkm_mat4* b, vkm_mat4* result) {
-  const vkm_mat4 a_copy = *a, b_copy = *b;
-
-  result->m00 = a_copy.m00 * b_copy.m00 + a_copy.m10 * b_copy.m01 + a_copy.m20 * b_copy.m02;
-  result->m01 = a_copy.m01 * b_copy.m00 + a_copy.m11 * b_copy.m01 + a_copy.m21 * b_copy.m02;
-  result->m02 = a_copy.m02 * b_copy.m00 + a_copy.m12 * b_copy.m01 + a_copy.m22 * b_copy.m02;
-  result->m03 = a_copy.m03 * b_copy.m00 + a_copy.m13 * b_copy.m01 + a_copy.m23 * b_copy.m02;
-
-  result->m10 = a_copy.m00 * b_copy.m10 + a_copy.m10 * b_copy.m11 + a_copy.m20 * b_copy.m12;
-  result->m11 = a_copy.m01 * b_copy.m10 + a_copy.m11 * b_copy.m11 + a_copy.m21 * b_copy.m12;
-  result->m12 = a_copy.m02 * b_copy.m10 + a_copy.m12 * b_copy.m11 + a_copy.m22 * b_copy.m12;
-  result->m13 = a_copy.m03 * b_copy.m10 + a_copy.m13 * b_copy.m11 + a_copy.m23 * b_copy.m12;
-
-  result->m20 = a_copy.m00 * b_copy.m20 + a_copy.m10 * b_copy.m21 + a_copy.m20 * b_copy.m22;
-  result->m21 = a_copy.m01 * b_copy.m20 + a_copy.m11 * b_copy.m21 + a_copy.m21 * b_copy.m22;
-  result->m22 = a_copy.m02 * b_copy.m20 + a_copy.m12 * b_copy.m21 + a_copy.m22 * b_copy.m22;
-  result->m23 = a_copy.m03 * b_copy.m20 + a_copy.m13 * b_copy.m21 + a_copy.m23 * b_copy.m22;
-
-  result->m30 = a_copy.m00 * b_copy.m30 + a_copy.m10 * b_copy.m31 + a_copy.m20 * b_copy.m32 + a_copy.m30 * b_copy.m33;
-  result->m31 = a_copy.m01 * b_copy.m30 + a_copy.m11 * b_copy.m31 + a_copy.m21 * b_copy.m32 + a_copy.m31 * b_copy.m33;
-  result->m32 = a_copy.m02 * b_copy.m30 + a_copy.m12 * b_copy.m31 + a_copy.m22 * b_copy.m32 + a_copy.m32 * b_copy.m33;
-  result->m33 = a_copy.m03 * b_copy.m30 + a_copy.m13 * b_copy.m31 + a_copy.m23 * b_copy.m32 + a_copy.m33 * b_copy.m33;
+  vkm_mat4 product;
+  for (int column = 0; column < 4; ++column) {
+    cvkm_mat4_mul_column3(a, b->columns + column, product.columns + column);
+  }
+  vkm_vec4_muladd_scalar(a->columns + 3, b->m33, product.columns + 3);
+  *result = product;
 }
 
 static void vkm_mat4_mul_rotation(const vkm_mat4* a, const vkm_mat4* b, vkm_mat4* result) {
-  const vkm_mat4 a_copy = *a;
-  const float
-    b00 = b->m00, b01 = b->m01, b02 = b->m02,
-    b10 = b->m10, b11 = b->m11, b12 = b->m12,
-    b20 = b->m20, b21 = b->m21, b22 = b->m22;
-
-  result->m00 = a_copy.m00 * b00 + a_copy.m10 * b01 + a_copy.m20 * b02;
-  result->m01 = a_copy.m01 * b00 + a_copy.m11 * b01 + a_copy.m21 * b02;
-  result->m02 = a_copy.m02 * b00 + a_copy.m12 * b01 + a_copy.m22 * b02;
-  result->m03 = a_copy.m03 * b00 + a_copy.m13 * b01 + a_copy.m23 * b02;
-
-  result->m10 = a_copy.m00 * b10 + a_copy.m10 * b11 + a_copy.m20 * b12;
-  result->m11 = a_copy.m01 * b10 + a_copy.m11 * b11 + a_copy.m21 * b12;
-  result->m12 = a_copy.m02 * b10 + a_copy.m12 * b11 + a_copy.m22 * b12;
-  result->m13 = a_copy.m03 * b10 + a_copy.m13 * b11 + a_copy.m23 * b12;
-
-  result->m20 = a_copy.m00 * b20 + a_copy.m10 * b21 + a_copy.m20 * b22;
-  result->m21 = a_copy.m01 * b20 + a_copy.m11 * b21 + a_copy.m21 * b22;
-  result->m22 = a_copy.m02 * b20 + a_copy.m12 * b21 + a_copy.m22 * b22;
-  result->m23 = a_copy.m03 * b20 + a_copy.m13 * b21 + a_copy.m23 * b22;
-
-  result->m30 = a_copy.m30;
-  result->m31 = a_copy.m31;
-  result->m32 = a_copy.m32;
-  result->m33 = a_copy.m33;
+  vkm_mat4 product;
+  for (int column = 0; column < 3; ++column) {
+    cvkm_mat4_mul_column3(a, b->columns + column, product.columns + column);
+  }
+  product.columns[3] = a->columns[3];
+  *result = product;
 }
 
 static void vkm_quat_make_rotation(const float angle, const vkm_vec3* axis, vkm_versor* result) {
-  vkm_vec3 normalized_axis;
-  vkm_normalize(axis, &normalized_axis);
-
   const float half_angle = angle * 0.5f;
-  const float sine = sinf(half_angle);
+  const float inverse_length = vkm_inverse_sqrtf(vkm_vec3_sqr_magnitude(axis));
+  const float scale = sinf(half_angle) * inverse_length;
   *result = (vkm_versor){ {
-    normalized_axis.x * sine,
-    normalized_axis.y * sine,
-    normalized_axis.z * sine,
-    vkm_cos(half_angle),
+    axis->x * scale,
+    axis->y * scale,
+    axis->z * scale,
+    cosf(half_angle),
   } };
 }
 
+static void cvkm_vec3_normalize_direction(const vkm_vec3* direction, vkm_vec3* result) {
+  const float inverse_length = vkm_inverse_sqrtf(vkm_vec3_sqr_magnitude(direction));
+  vkm_vec3_mul_scalar(direction, inverse_length, result);
+}
+
 static void vkm_mat4_make_rotation(const float angle, const vkm_vec3* axis, vkm_mat4* result) {
-  vkm_vec3 axis_normalized = *axis;
-  vkm_normalize(axis, &axis_normalized);
   const float cosine = cosf(angle);
-  vkm_vec3 vec_cosine, vec_sine;
+  vkm_vec3 axis_normalized;
+  vkm_vec3 vec_cosine;
+  vkm_vec3 vec_sine;
 
-  vkm_mul(&axis_normalized, 1.0f - cosine, &vec_cosine);
-  vkm_mul(&axis_normalized, sinf(angle), &vec_sine);
+  cvkm_vec3_normalize_direction(axis, &axis_normalized);
+  vkm_vec3_mul_scalar(&axis_normalized, 1.0f - cosine, &vec_cosine);
+  vkm_vec3_mul_scalar(&axis_normalized, sinf(angle), &vec_sine);
 
-  vkm_mul(&axis_normalized, vec_cosine.x, (vkm_vec3*)result->columns);
-  vkm_mul(&axis_normalized, vec_cosine.y, (vkm_vec3*)(result->columns + 1));
-  vkm_mul(&axis_normalized, vec_cosine.z, (vkm_vec3*)(result->columns + 2));
+  const float xy = axis_normalized.x * vec_cosine.y;
+  const float xz = axis_normalized.x * vec_cosine.z;
+  const float yz = axis_normalized.y * vec_cosine.z;
 
-  // @formatter:off
-  result->m00 += cosine;     result->m10 -= vec_sine.z; result->m20 += vec_sine.y;
-  result->m01 += vec_sine.z; result->m11 += cosine;     result->m21 -= vec_sine.x;
-  result->m02 -= vec_sine.y; result->m12 += vec_sine.x; result->m22 += cosine;
-
-  result->m03 = result->m13 = result->m23 = result->m30 = result->m31 = result->m32 = 0.0f;
-  result->m33 = 1.0f;
-  // @formatter:on
+  *result = (vkm_mat4){
+    .m00 = axis_normalized.x * vec_cosine.x + cosine,
+    .m01 = xy + vec_sine.z,
+    .m02 = xz - vec_sine.y,
+    .m10 = xy - vec_sine.z,
+    .m11 = axis_normalized.y * vec_cosine.y + cosine,
+    .m12 = yz + vec_sine.x,
+    .m20 = xz + vec_sine.y,
+    .m21 = yz - vec_sine.x,
+    .m22 = axis_normalized.z * vec_cosine.z + cosine,
+    .m33 = 1.0f,
+  };
 }
 
 #define vkm_make_rotation(angle, axis, result) _Generic(result,\
@@ -3180,50 +2018,50 @@ static void vkm_scale(vkm_mat4* matrix, const vkm_vec3* vector) {
 }
 
 static void vkm_quat_to_mat4(const vkm_versor* versor, vkm_mat4* result) {
-  const float sqr_magnitude = vkm_sqr_magnitude(versor);
-  const float scale_factor = sqr_magnitude > 0.0f ? 2.0f / sqr_magnitude : 0.0f;
+  const float scale = 2.0f / vkm_quat_sqr_magnitude(versor);
+  const float x = scale * versor->x;
+  const float y = scale * versor->y;
+  const float z = scale * versor->z;
+  const float w = scale * versor->w;
 
-  const float xx = scale_factor * versor->x * versor->x;
-  const float yy = scale_factor * versor->y * versor->y;
-  const float zz = scale_factor * versor->z * versor->z;
+  const float xx = x * versor->x;
+  const float yy = y * versor->y;
+  const float zz = z * versor->z;
+  const float xy = x * versor->y;
+  const float yz = y * versor->z;
+  const float xz = x * versor->z;
+  const float wx = w * versor->x;
+  const float wy = w * versor->y;
+  const float wz = w * versor->z;
 
-  const float xy = scale_factor * versor->x * versor->y;
-  const float yz = scale_factor * versor->y * versor->z;
-  const float xz = scale_factor * versor->x * versor->z;
-
-  const float wx = scale_factor * versor->w * versor->x;
-  const float wy = scale_factor * versor->w * versor->y;
-  const float wz = scale_factor * versor->w * versor->z;
-
-  result->m00 = 1.0f - yy - zz;
-  result->m11 = 1.0f - xx - zz;
-  result->m22 = 1.0f - xx - yy;
-
-  result->m01 = xy + wz;
-  result->m12 = yz + wx;
-  result->m20 = xz + wy;
-
-  result->m10 = xy - wz;
-  result->m21 = yz - wx;
-  result->m02 = xz - wy;
-
-  result->m03 = result->m13 = result->m23 = result->m30 = result->m31 = result->m32 = 0.0f;
-  result->m33 = 1.0f;
+  *result = (vkm_mat4){
+    .m00 = 1.0f - yy - zz, .m01 = xy + wz,         .m02 = xz - wy,
+    .m10 = xy - wz,         .m11 = 1.0f - xx - zz, .m12 = yz + wx,
+    .m20 = xz + wy,         .m21 = yz - wx,         .m22 = 1.0f - xx - yy,
+    .m33 = 1.0f,
+  };
 }
 
 static void vkm_mat4_to_euler(const vkm_mat4* matrix, vkm_vec3* result) {
-  if (matrix->m20 > -1.0f && matrix->m20 < 1.0f) {
-    // There's a single Euler representation, all good.
-    result->y = vkm_asin(matrix->m20);
-    result->x = vkm_atan2(-matrix->m21, matrix->m22);
-    result->z = vkm_atan2(-matrix->m10, matrix->m00);
+  const float y_sine = matrix->m20;
+  if (y_sine <= -1.0f || y_sine >= 1.0f) {
+    // Gimbal lock: there are multiple correct answers!
+    // Roundoff can push the sine outside [-1, 1].
+    const float sign = copysignf(1.0f, y_sine);
+    *result = (vkm_vec3){ {
+      atan2f(matrix->m01, matrix->m11) * sign,
+      CVKM_PI_2_F * sign,
+      0.0f, // Arbitrarily set to 0.
+    } };
     return;
   }
 
-  // Gimbal lock: m20 is either exactly 1 or -1, there's multiple correct answers!
-  result->y = CVKM_PI_2_F * matrix->m20;
-  result->x = vkm_atan2(matrix->m01, matrix->m11) * matrix->m20;
-  result->z = 0.0f; // Arbitrarily set to 0.
+  // All three angles are well-defined in the chosen ranges, all good.
+  *result = (vkm_vec3){ {
+    atan2f(-matrix->m21, matrix->m22),
+    asinf(y_sine),
+    atan2f(-matrix->m10, matrix->m00),
+  } };
 }
 
 static void vkm_euler_to_mat4(const vkm_vec3* euler, vkm_mat4* result) {
@@ -3249,11 +2087,8 @@ static void vkm_euler_to_mat4(const vkm_vec3* euler, vkm_mat4* result) {
   result->m21 = -y_cosine * x_sine;
   result->m22 = x_cosine * y_cosine;
 
-  // Set the rest of the matrix to identity values.
-  result->columns[3] = (vkm_vec4){ { 0.0f, 0.0f, 0.0f, 1.0f } };
-  result->m30 = 0.0f;
-  result->m31 = 0.0f;
-  result->m32 = 0.0f;
+  result->m03 = result->m13 = result->m23 = result->m30 = result->m31 = result->m32 = 0.0f;
+  result->m33 = 1.0f;
 }
 
 static void vkm_euler_to_quat_lh(const vkm_vec3* euler, vkm_quat* result) {
@@ -3340,82 +2175,53 @@ static void vkm_mat3_to_quat(const vkm_mat3* matrix, vkm_quat* result) {
   }
 }
 
+static void cvkm_look_basis(const vkm_vec3* z, const vkm_vec3* up, vkm_vec3* right, vkm_vec3* true_up) {
+  vkm_vec3_cross(up, z, right);
+  cvkm_vec3_normalize_direction(right, right);
+  vkm_vec3_cross(z, right, true_up);
+}
+
 // Direction must be normalized.
 static void vkm_look_rotation_lh(const vkm_vec3* direction, const vkm_vec3* up, vkm_versor* result) {
-  vkm_mat3 matrix = CVKM_MAT3_IDENTITY;
-
+  vkm_mat3 matrix;
   matrix.columns[2] = *direction;
-
-  vkm_vec3 right;
-  vkm_cross(up, matrix.columns + 2, &right);
-
-  vkm_mul(&right, vkm_inverse_sqrt(vkm_max(1e-30f, vkm_sqr_magnitude(&right))), matrix.columns);
-  vkm_cross(matrix.columns + 2, matrix.columns, matrix.columns + 1);
-
+  cvkm_look_basis(direction, up, matrix.columns, matrix.columns + 1);
   vkm_mat3_to_quat(&matrix, result);
 }
 
 // Direction must be normalized.
 static void vkm_look_rotation_rh(const vkm_vec3* direction, const vkm_vec3* up, vkm_versor* result) {
-  vkm_mat3 matrix = CVKM_MAT3_IDENTITY;
+  vkm_vec3 backward;
+  vkm_vec3_invert(direction, &backward);
+  vkm_look_rotation_lh(&backward, up, result);
+}
 
-  vkm_invert(direction, matrix.columns + 2);
+static void cvkm_make_view(const vkm_vec3* eye, vkm_vec3* z, const vkm_vec3* up, vkm_mat4* result) {
+  vkm_vec3 right, true_up;
+  cvkm_vec3_normalize_direction(z, z);
+  cvkm_look_basis(z, up, &right, &true_up);
 
-  vkm_vec3 right;
-  vkm_cross(up, matrix.columns + 2, &right);
-
-  vkm_mul(&right, vkm_inverse_sqrt(vkm_max(1e-30f, vkm_sqr_magnitude(&right))), matrix.columns);
-  vkm_cross(matrix.columns + 2, matrix.columns, matrix.columns + 1);
-
-  vkm_mat3_to_quat(&matrix, result);
+  *result = (vkm_mat4){
+    .m00 = right.x, .m01 = true_up.x, .m02 = z->x,
+    .m10 = right.y, .m11 = true_up.y, .m12 = z->y,
+    .m20 = right.z, .m21 = true_up.z, .m22 = z->z,
+    .m30 = -vkm_vec3_dot(&right, eye),
+    .m31 = -vkm_vec3_dot(&true_up, eye),
+    .m32 = -vkm_vec3_dot(z, eye),
+    .m33 = 1.0f,
+  };
 }
 
 static void vkm_look_at_lh(const vkm_vec3* eye, const vkm_vec3* target, const vkm_vec3* up, vkm_mat4* result) {
-  vkm_vec3 forward, right, true_up;
-
+  vkm_vec3 forward;
   vkm_vec3_sub(target, eye, &forward);
-  vkm_vec3_normalize(&forward, &forward);
-
-  vkm_vec3_cross(up, &forward, &right);
-  vkm_vec3_normalize(&right, &right);
-  vkm_vec3_cross(&forward, &right, &true_up);
-
-  // @formatter:off
-  result->m00 = right.x; result->m01 = true_up.x; result->m02 = forward.x;
-  result->m10 = right.y; result->m11 = true_up.y; result->m12 = forward.y;
-  result->m20 = right.z; result->m21 = true_up.z; result->m22 = forward.z;
-
-  result->m30 = -vkm_vec3_dot(&right, eye);
-  result->m31 = -vkm_vec3_dot(&true_up, eye);
-  result->m32 = -vkm_vec3_dot(&forward, eye);
-
-  result->m03 = result->m13 = result->m23 = 0.0f;
-  result->m33 = 1.0f;
-  // @formatter:on
+  cvkm_make_view(eye, &forward, up, result);
 }
 
 static void vkm_look_at_rh(const vkm_vec3* eye, const vkm_vec3* target, const vkm_vec3* up, vkm_mat4* result) {
-  vkm_vec3 forward, right, true_up;
-
-  vkm_vec3_sub(target, eye, &forward);
-  vkm_vec3_normalize(&forward, &forward);
-
-  vkm_vec3_cross(&forward, up, &right);
-  vkm_vec3_normalize(&right, &right);
-  vkm_vec3_cross(&right, &forward, &true_up);
-
-  // @formatter:off
-  result->m00 = right.x; result->m01 = true_up.x; result->m02 =-forward.x;
-  result->m10 = right.y; result->m11 = true_up.y; result->m12 =-forward.y;
-  result->m20 = right.z; result->m21 = true_up.z; result->m22 =-forward.z;
-
-  result->m30 = -vkm_vec3_dot(&right, eye);
-  result->m31 = -vkm_vec3_dot(&true_up, eye);
-  result->m32 =  vkm_vec3_dot(&forward, eye);
-
-  result->m03 = result->m13 = result->m23 = 0.0f;
-  result->m33 = 1.0f;
-  // @formatter:on
+  vkm_vec3 backward;
+  vkm_vec3_sub(eye, target, &backward);
+  cvkm_make_view(eye, &backward, up, result);
 }
 
 #ifdef CVKM_LH

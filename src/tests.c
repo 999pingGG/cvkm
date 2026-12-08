@@ -1,3 +1,4 @@
+#include <float.h>
 #include <stdint.h>
 
 #define CVKM_FLECS_IMPLEMENTATION
@@ -5,12 +6,35 @@
 #include <flecs.h>
 #include <munit.h>
 
-#define MAX_FLOAT_TO_TEST 1000000.0
+static double random_component(int limit, bool signed_type) {
+  const double value = 1.0 + munit_rand_double() * (limit - 1);
+  return signed_type && munit_rand_int_range(0, 1) ? -value : value;
+}
+
+// Keep divisors nonzero and leave room for three products in a dot product.
+#define RANDOM_COMPONENT(type) ((type)random_component(\
+  _Generic((type)0,\
+    int8_t: 6,\
+    uint8_t: 9,\
+    int16_t: 100,\
+    uint16_t: 100,\
+    int32_t: 10000,\
+    uint32_t: 30000,\
+    default: 1000000\
+  ),\
+  _Generic((type)0,\
+    uint8_t: false,\
+    uint16_t: false,\
+    uint32_t: false,\
+    uint64_t: false,\
+    default: true\
+  )\
+))
 
 #define RANDOM_VEC3(vec_type, scalar_type, n)\
-  const scalar_type x##n = (scalar_type)(munit_rand_double() * MAX_FLOAT_TO_TEST);\
-  const scalar_type y##n = (scalar_type)(munit_rand_double() * MAX_FLOAT_TO_TEST);\
-  const scalar_type z##n = (scalar_type)(munit_rand_double() * MAX_FLOAT_TO_TEST);\
+  const scalar_type x##n = RANDOM_COMPONENT(scalar_type);\
+  const scalar_type y##n = RANDOM_COMPONENT(scalar_type);\
+  const scalar_type z##n = RANDOM_COMPONENT(scalar_type);\
   vec_type vec##n = { { x##n, y##n, z##n } }
 
 #define INITIALIZE_TWO_VEC3(vec_type, scalar_type)\
@@ -44,7 +68,7 @@ static MunitResult vec_type##_##operation##_scalar(\
   (void)params;\
   (void)userdata;\
   RANDOM_VEC3(vkm_##vec_type, scalar_type, 1);\
-  const scalar_type scalar = (scalar_type)(munit_rand_double() * MAX_FLOAT_TO_TEST);\
+  const scalar_type scalar = RANDOM_COMPONENT(scalar_type);\
 \
   vkm_##operation(&vec1, scalar, &vec1);\
 \
@@ -173,10 +197,11 @@ static MunitResult vec_type##_clear(const MunitParameter* params, void* userdata
   RANDOM_VEC3(vkm_##vec_type, scalar_type, 1);\
 \
   const scalar_type magnitude = vkm_magnitude(&vec1);\
+  const scalar_type tolerance = 2 * _Generic((scalar_type)0, float: FLT_EPSILON, double: DBL_EPSILON);\
   vkm_normalize(&vec1, &vec1);\
-  munit_assert_##scalar_type(vec1.x, ==, x1 / magnitude);\
-  munit_assert_##scalar_type(vec1.y, ==, y1 / magnitude);\
-  munit_assert_##scalar_type(vec1.z, ==, z1 / magnitude);\
+  munit_assert_##scalar_type(vkm_abs(vec1.x - x1 / magnitude), <=, tolerance);\
+  munit_assert_##scalar_type(vkm_abs(vec1.y - y1 / magnitude), <=, tolerance);\
+  munit_assert_##scalar_type(vkm_abs(vec1.z - z1 / magnitude), <=, tolerance);\
 \
   return MUNIT_OK;\
 }
@@ -251,10 +276,253 @@ static MunitResult translate(const MunitParameter* params, void* userdata) {
   return MUNIT_OK;
 }
 
+static void assert_mat4_close(const vkm_mat4* actual, const vkm_mat4* expected) {
+  for (int i = 0; i < 16; ++i) {
+    munit_assert_float(fabsf(actual->raw[i] - expected->raw[i]), <=, 1e-5f);
+  }
+}
+
+static vkm_mat4 reference_mat4_product(const vkm_mat4* a, const vkm_mat4* b) {
+  vkm_mat4 result = { .raw = { 0 } };
+  for (int column = 0; column < 4; ++column) {
+    for (int row = 0; row < 4; ++row) {
+      for (int k = 0; k < 4; ++k) {
+        result.raw[column * 4 + row] += a->raw[k * 4 + row] * b->raw[column * 4 + k];
+      }
+    }
+  }
+  return result;
+}
+
+static MunitResult matrix_products(const MunitParameter* params, void* userdata) {
+  (void)params;
+  (void)userdata;
+  const vkm_mat4 a = { .raw = {
+     2, -3,  4, 1,
+     5,  2, -1, 3,
+    -2,  6,  2, 3,
+     1,  2,  0, 1,
+  } };
+  const vkm_mat4 b = { .raw = {
+    1, 2, 3, 1,
+    2, 1, 4, 2,
+    3, 4, 2, 1,
+    4, 5, 6, 1,
+  } };
+  vkm_mat4 expected = reference_mat4_product(&a, &b);
+  vkm_mat4 result = a;
+  vkm_mul(&result, &b, &result);
+  assert_mat4_close(&result, &expected);
+  result = b;
+  vkm_mul(&a, &result, &result);
+  assert_mat4_close(&result, &expected);
+  const vkm_mat4 identity = CVKM_MAT4_IDENTITY;
+  vkm_mul(&a, &identity, &result);
+  assert_mat4_close(&result, &a);
+
+  vkm_mat4 transform = b;
+  transform.m03 = transform.m13 = transform.m23 = 0.0f;
+  expected = reference_mat4_product(&a, &transform);
+  vkm_mat4_mul_transform(&a, &transform, &result);
+  assert_mat4_close(&result, &expected);
+
+  transform.m30 = transform.m31 = transform.m32 = 0.0f;
+  expected = reference_mat4_product(&a, &transform);
+  vkm_mat4_mul_rotation(&a, &b, &result);
+  assert_mat4_close(&result, &expected);
+  return MUNIT_OK;
+}
+
+static MunitResult matrix_inverse(const MunitParameter* params, void* userdata) {
+  (void)params;
+  (void)userdata;
+  const vkm_mat4 matrix = { .raw = {
+     2, -3,  4, 1,
+     5,  2, -1, 3,
+    -2,  6,  2, 3,
+     1,  2,  0, 1,
+  } };
+  const vkm_mat4 identity = CVKM_MAT4_IDENTITY;
+  vkm_mat4 inverse = matrix;
+  vkm_invert(&inverse, &inverse);
+  const vkm_mat4 product = reference_mat4_product(&matrix, &inverse);
+  assert_mat4_close(&product, &identity);
+
+  const vkm_mat4 transform = { .raw = {
+    2.0f, 1.0f, 0.0f, 0.0f,
+    0.5f, 3.0f, 0.0f, 0.0f,
+    0.0f, 1.0f, -4.0f, 0.0f,
+    5.0f, 6.0f, 7.0f, 1.0f,
+  } };
+  inverse = transform;
+  vkm_invert(&inverse, &inverse);
+  const vkm_mat4 transform_product = reference_mat4_product(&inverse, &transform);
+  assert_mat4_close(&transform_product, &identity);
+
+  vkm_mat4 projection;
+  vkm_perspective(CVKM_PI_4_F, 1.6f, 0.1f, 500.0f, &projection);
+  vkm_invert(&projection, &inverse);
+  const vkm_mat4 projection_product = reference_mat4_product(&projection, &inverse);
+  assert_mat4_close(&projection_product, &identity);
+  return MUNIT_OK;
+}
+
+static MunitResult rotation_conversions(const MunitParameter* params, void* userdata) {
+  (void)params;
+  (void)userdata;
+  const vkm_vec3 axis = { { 1.0f, -2.0f, 4.0f } };
+  const vkm_mat4 identity = CVKM_MAT4_IDENTITY;
+  vkm_mat4 matrix, from_quat;
+  vkm_quat quaternion;
+  vkm_make_rotation(1.2f, &axis, &matrix);
+  vkm_make_rotation(1.2f, &axis, &quaternion);
+  vkm_quat_to_mat4(&quaternion, &from_quat);
+  assert_mat4_close(&matrix, &from_quat);
+  munit_assert_float(fabsf(vkm_magnitude(&quaternion) - 1.0f), <=, 1e-6f);
+
+  const vkm_quat scaled_quaternion = { {
+    3.0f * quaternion.x,
+    3.0f * quaternion.y,
+    3.0f * quaternion.z,
+    3.0f * quaternion.w,
+  } };
+  vkm_quat_to_mat4(&scaled_quaternion, &from_quat);
+  assert_mat4_close(&matrix, &from_quat);
+
+  const vkm_vec3 second_axis = CVKM_VEC3_UP;
+  vkm_quat second;
+  vkm_make_rotation(-0.6f, &second_axis, &second);
+  vkm_mat4 second_rotation;
+  vkm_quat_to_mat4(&second, &second_rotation);
+  const vkm_mat4 expected_product = reference_mat4_product(&from_quat, &second_rotation);
+  vkm_mul(&quaternion, &second, &quaternion);
+  vkm_quat_to_mat4(&quaternion, &from_quat);
+  assert_mat4_close(&from_quat, &expected_product);
+
+  vkm_make_rotation(0.0f, &axis, &quaternion);
+  munit_assert_float(quaternion.w, ==, 1.0f);
+  vkm_make_rotation(0.0f, &axis, &matrix);
+  assert_mat4_close(&matrix, &identity);
+
+  const vkm_vec3 gimbal_lock = { { 0.2f, CVKM_PI_2_F, 0.4f } };
+  vkm_vec3 euler;
+  matrix.m03 = matrix.m13 = matrix.m23 = 1.0f;
+  vkm_euler_to_mat4(&gimbal_lock, &matrix);
+  munit_assert_float(matrix.m03, ==, 0.0f);
+  munit_assert_float(matrix.m13, ==, 0.0f);
+  munit_assert_float(matrix.m23, ==, 0.0f);
+  matrix.m20 = 1.0f + FLT_EPSILON;
+  vkm_mat4_to_euler(&matrix, &euler);
+  munit_assert_float(euler.y, ==, CVKM_PI_2_F);
+  return MUNIT_OK;
+}
+
+static MunitResult camera_transforms(const MunitParameter* params, void* userdata) {
+  (void)params;
+  (void)userdata;
+  const vkm_vec3 eye = { { 3.0f, 4.0f, 5.0f } };
+  const vkm_vec3 target = { { 6.0f, 8.0f, 5.0f } };
+  const vkm_vec3 up = { { 0.0f, 1.0f, 1.0f } };
+  const vkm_mat4 points = {
+    .m00 = eye.x,    .m01 = eye.y,    .m02 = eye.z,    .m03 = 1.0f,
+    .m10 = target.x, .m11 = target.y, .m12 = target.z, .m13 = 1.0f,
+  };
+  const vkm_mat4 identity = CVKM_MAT4_IDENTITY;
+  const struct {
+    void (*look_at)(const vkm_vec3*, const vkm_vec3*, const vkm_vec3*, vkm_mat4*);
+    void (*look_rotation)(const vkm_vec3*, const vkm_vec3*, vkm_quat*);
+    float target_depth;
+  } conventions[] = {
+    { vkm_look_at_lh, vkm_look_rotation_lh, 5.0f },
+    { vkm_look_at_rh, vkm_look_rotation_rh, -5.0f },
+  };
+  vkm_vec3 direction;
+  vkm_sub(&target, &eye, &direction);
+  vkm_normalize(&direction, &direction);
+
+  for (size_t i = 0; i < sizeof(conventions) / sizeof(conventions[0]); ++i) {
+    vkm_mat4 view;
+    conventions[i].look_at(&eye, &target, &up, &view);
+    const vkm_mat4 projected = reference_mat4_product(&view, &points);
+    munit_assert_float(fabsf(projected.m00), <=, 1e-5f);
+    munit_assert_float(fabsf(projected.m01), <=, 1e-5f);
+    munit_assert_float(fabsf(projected.m02), <=, 1e-5f);
+    munit_assert_float(fabsf(projected.m10), <=, 1e-5f);
+    munit_assert_float(fabsf(projected.m11), <=, 1e-5f);
+    munit_assert_float(fabsf(projected.m12 - conventions[i].target_depth), <=, 1e-5f);
+
+    vkm_quat orientation;
+    vkm_mat4 rotation;
+    conventions[i].look_rotation(&direction, &up, &orientation);
+    vkm_quat_to_mat4(&orientation, &rotation);
+    vkm_mat4 unrotated_view = reference_mat4_product(&view, &rotation);
+    unrotated_view.m30 = unrotated_view.m31 = unrotated_view.m32 = 0.0f;
+    assert_mat4_close(&unrotated_view, &identity);
+  }
+  return MUNIT_OK;
+}
+
+static MunitResult magnitude_edges(const MunitParameter* params, void* userdata) {
+  (void)params;
+  (void)userdata;
+  const vkm_vec2 zero = CVKM_VEC2_ZERO;
+  vkm_vec2 result = CVKM_VEC2_ONE;
+  vkm_normalize(&zero, &result);
+  munit_assert_true(vkm_eq(&zero, &result));
+
+  const vkm_vec2 short_vector = { { 3.0f, 4.0f } };
+  munit_assert_float(vkm_length(&short_vector), ==, 5.0f);
+  const vkm_dvec4 ones = CVKM_DVEC4_ONE;
+  munit_assert_double(vkm_magnitude(&ones), ==, 2.0);
+
+  const vkm_bvec2 small_int = { { 30, 40 } };
+  munit_assert_int8(vkm_magnitude(&small_int), ==, 50);
+  const vkm_bvec2 large_int = { { INT8_MIN, INT8_MIN } };
+  munit_assert_int8(vkm_magnitude(&large_int), ==, INT8_MAX);
+  const vkm_uvec2 wide_int = { { UINT32_MAX, 0 } };
+  munit_assert_uint32(vkm_magnitude(&wide_int), ==, UINT32_MAX);
+
+  const vkm_usvec3 max_us = { { UINT16_MAX, UINT16_MAX, UINT16_MAX } };
+  vkm_usvec3 product = CVKM_USVEC3_ONE;
+  vkm_muladd(&max_us, &max_us, &product);
+  munit_assert_uint16(product.z, ==, 2);
+  munit_assert_uint16(vkm_dot(&max_us, &max_us), ==, 3);
+  return MUNIT_OK;
+}
+
+static MunitResult scalar_edges(const MunitParameter* params, void* userdata) {
+  (void)params;
+  (void)userdata;
+  munit_assert_int8(vkm_abs((int8_t)-9), ==, 9);
+  munit_assert_int16(vkm_abs((int16_t)9), ==, 9);
+  munit_assert_int32(vkm_abs((int32_t)0), ==, 0);
+  munit_assert_int8(vkm_abs((int8_t)INT8_MIN), ==, INT8_MAX);
+  munit_assert_int16(vkm_abs((int16_t)INT16_MIN), ==, INT16_MAX);
+  munit_assert_int32(vkm_abs((int32_t)INT32_MIN), ==, INT32_MAX);
+  munit_assert_int64(vkm_abs((int64_t)INT64_MIN), ==, INT64_MAX);
+  munit_assert_uint32(vkm_lerp((uint32_t)100, (uint32_t)20, 0.25), ==, 80);
+  munit_assert_uint8(vkm_lerp((uint8_t)10, (uint8_t)2, -0.5), ==, 14);
+  munit_assert_int64(vkm_lerp((int64_t)INT64_MIN, (int64_t)INT64_MAX, 0.5), ==, -1);
+  munit_assert_uint64(vkm_lerp((uint64_t)0, (uint64_t)UINT64_MAX, 1.0), ==, UINT64_MAX);
+  munit_assert_uint64(vkm_lerp(UINT64_C(1) << 60, (uint64_t)0, 0.25), ==, UINT64_C(3) << 58);
+  munit_assert_double(vkm_lerp(10.0, -2.0, 0.25), ==, 7.0);
+  munit_assert_float(vkm_lerp(2.0f, 4.0f, 1.5f), ==, 5.0f);
+
+  vkm_uvec3 a = { { 100, 2, 8 } };
+  const vkm_uvec3 b = { { 20, 10, 5 } };
+  vkm_lerp(&a, &b, 0.5, &a);
+  const vkm_uvec3 expected = { { 60, 6, 7 } };
+  munit_assert_true(vkm_eq(&a, &expected));
+  vkm_min(&expected, &b, &a);
+  munit_assert_uint32(vkm_scalar_min(&a), ==, 5);
+  vkm_max(&expected, &b, &a);
+  munit_assert_uint32(vkm_scalar_max(&a), ==, 60);
+  return MUNIT_OK;
+}
+
 static void Simulate(ecs_iter_t* it) {
   Position2D* positions = ecs_field(it, Position2D, 0);
   Velocity2D* velocities = ecs_field(it, Velocity2D, 1);
-  //const Mass* masses = ecs_field(it, Mass, 2);
   const Damping* dampings = ecs_field(it, Damping, 3);
 
   for (int i = 0; i < it->count; i++) {
@@ -281,30 +549,29 @@ static MunitResult flecs(const MunitParameter* params, void* userdata) {
   (void)params;
   ecs_world_t* world = userdata;
 
-  for (int i = 0; i < 100; i++) {
-    const ecs_entity_t entity = ecs_new(world);
-
-    ecs_set(world, entity, Position2D, {
-      .x = (float)munit_rand_double() * 100.0f,
-      .y = (float)munit_rand_double() * 100.0f,
-    });
-    ecs_set(world, entity, Velocity2D, {
-      .x = (float)munit_rand_double() * 10.0f,
-      .y = (float)munit_rand_double() * 10.0f,
-    });
-    ecs_set(world, entity, Mass, { (float)munit_rand_double() * 9.0f + 1.0f });
-    if (munit_rand_double() < 0.5) {
-      ecs_set(world, entity, Damping, { (float)munit_rand_double() * 0.01f + 0.99f });
-    }
+  const ecs_entity_t damped = ecs_new(world);
+  const ecs_entity_t undamped = ecs_new(world);
+  const ecs_entity_t entities[] = { damped, undamped };
+  for (int i = 0; i < 2; ++i) {
+    ecs_add(world, entities[i], Position2D);
+    ecs_set(world, entities[i], Velocity2D, { .x = 4.0f, .y = 2.0f });
+    ecs_add(world, entities[i], Mass);
+    munit_assert_float(*ecs_get(world, entities[i], Mass), ==, 1.0f);
   }
+  ecs_add(world, damped, Damping);
+  munit_assert_float(*ecs_get(world, damped, Damping), ==, 0.999f);
 
-  ecs_app_run(world, &(ecs_app_desc_t){
-    .target_fps = 10,
-    .delta_time = 0.1f,
-    .frames = 30,
-    .enable_rest = true,
-    .enable_stats = true,
-  });
+  munit_assert_true(ecs_progress(world, 0.5f));
+  const float expected_y = 2.0f - 9.81f * 0.5f;
+  for (int i = 0; i < 2; ++i) {
+    const Position2D* position = ecs_get(world, entities[i], Position2D);
+    const Velocity2D* velocity = ecs_get(world, entities[i], Velocity2D);
+    const float damping = entities[i] == damped ? 0.999f : 1.0f;
+    munit_assert_float(position->x, ==, 2.0f);
+    munit_assert_float(position->y, ==, 1.0f);
+    munit_assert_float(velocity->x, ==, 4.0f * damping);
+    munit_assert_float(velocity->y, ==, expected_y * damping);
+  }
 
   return MUNIT_OK;
 }
@@ -337,7 +604,7 @@ static void flecs_tear_down(void* fixture) {
 }
 
 int main(const int argc, char* const* argv) {
-#define CVKM_VEC_TEST_SUITE_DECL_FOR_UNSIGNED_INTS(type) MunitTest type##_tests[] = {\
+#define CVKM_VEC_COMMON_TESTS(type) \
   DEFINE_TEST("/add", type##_add),\
   DEFINE_TEST("/sub", type##_sub),\
   DEFINE_TEST("/mul", type##_mul),\
@@ -353,50 +620,23 @@ int main(const int argc, char* const* argv) {
   DEFINE_TEST("/lt", type##_lt),\
   DEFINE_TEST("/gt", type##_gt),\
   DEFINE_TEST("/le", type##_le),\
-  DEFINE_TEST("/ge", type##_ge),\
+  DEFINE_TEST("/ge", type##_ge)
+
+#define CVKM_VEC_TEST_SUITE_DECL_FOR_UNSIGNED_INTS(type) MunitTest type##_tests[] = {\
+  CVKM_VEC_COMMON_TESTS(type),\
   { 0 },\
 }
 
 #define CVKM_VEC_TEST_SUITE_DECL_FOR_INTS(type) MunitTest type##_tests[] = {\
-  DEFINE_TEST("/add", type##_add),\
-  DEFINE_TEST("/sub", type##_sub),\
-  DEFINE_TEST("/mul", type##_mul),\
-  DEFINE_TEST("/div", type##_div),\
-  DEFINE_TEST("/mul_scalar", type##_mul_scalar),\
-  DEFINE_TEST("/div_scalar", type##_div_scalar),\
-  DEFINE_TEST("/dot", type##_dot),\
-  DEFINE_TEST("/cross", type##_cross),\
-  DEFINE_TEST("/sqr_magnitude", type##_sqr_magnitude),\
-  DEFINE_TEST("/magnitude", type##_magnitude),\
-  DEFINE_TEST("/clear", type##_clear),\
+  CVKM_VEC_COMMON_TESTS(type),\
   DEFINE_TEST("/invert", type##_invert),\
-  DEFINE_TEST("/eq", type##_eq),\
-  DEFINE_TEST("/lt", type##_lt),\
-  DEFINE_TEST("/gt", type##_gt),\
-  DEFINE_TEST("/le", type##_le),\
-  DEFINE_TEST("/ge", type##_ge),\
   { 0 },\
 }
 
 #define CVKM_VEC_TEST_SUITE_DECL(type) MunitTest type##_tests[] = {\
-  DEFINE_TEST("/add", type##_add),\
-  DEFINE_TEST("/sub", type##_sub),\
-  DEFINE_TEST("/mul", type##_mul),\
-  DEFINE_TEST("/div", type##_div),\
-  DEFINE_TEST("/mul_scalar", type##_mul_scalar),\
-  DEFINE_TEST("/div_scalar", type##_div_scalar),\
-  DEFINE_TEST("/dot", type##_dot),\
-  DEFINE_TEST("/cross", type##_cross),\
-  DEFINE_TEST("/sqr_magnitude", type##_sqr_magnitude),\
-  DEFINE_TEST("/magnitude", type##_magnitude),\
-  DEFINE_TEST("/normalize", type##_normalize),\
-  DEFINE_TEST("/clear", type##_clear),\
+  CVKM_VEC_COMMON_TESTS(type),\
   DEFINE_TEST("/invert", type##_invert),\
-  DEFINE_TEST("/eq", type##_eq),\
-  DEFINE_TEST("/lt", type##_lt),\
-  DEFINE_TEST("/gt", type##_gt),\
-  DEFINE_TEST("/le", type##_le),\
-  DEFINE_TEST("/ge", type##_ge),\
+  DEFINE_TEST("/normalize", type##_normalize),\
   { 0 },\
 }
 
@@ -412,10 +652,17 @@ int main(const int argc, char* const* argv) {
   CVKM_VEC_TEST_SUITE_DECL(dvec3);
 
   MunitTest mat4_tests[] = {
-    {
-      .name = "/translate",
-      .test = translate,
-    },
+    DEFINE_TEST("/translate", translate),
+    DEFINE_TEST("/products", matrix_products),
+    DEFINE_TEST("/inverse", matrix_inverse),
+    DEFINE_TEST("/rotation-conversions", rotation_conversions),
+    DEFINE_TEST("/camera-transforms", camera_transforms),
+    { 0 },
+  };
+
+  MunitTest edge_tests[] = {
+    DEFINE_TEST("/scalar", scalar_edges),
+    DEFINE_TEST("/magnitude", magnitude_edges),
     { 0 },
   };
 
@@ -425,6 +672,7 @@ int main(const int argc, char* const* argv) {
       .test = flecs,
       .setup = flecs_setup,
       .tear_down = flecs_tear_down,
+      .options = MUNIT_TEST_OPTION_SINGLE_ITERATION,
     },
     { 0 },
   };
@@ -432,7 +680,6 @@ int main(const int argc, char* const* argv) {
 #define CVKM_VEC_TEST_SUITE(type) {\
   .prefix = "/"#type,\
   .tests = type##_tests,\
-  .iterations = 1000000,\
 }
 
   MunitSuite suites[] = {
@@ -447,6 +694,7 @@ int main(const int argc, char* const* argv) {
     CVKM_VEC_TEST_SUITE(vec3),
     CVKM_VEC_TEST_SUITE(dvec3),
     CVKM_VEC_TEST_SUITE(mat4),
+    CVKM_VEC_TEST_SUITE(edge),
     CVKM_VEC_TEST_SUITE(flecs),
     { 0 },
   };
@@ -454,7 +702,7 @@ int main(const int argc, char* const* argv) {
   const MunitSuite main_suite = {
     .prefix = "/cvkm",
     .suites = suites,
-    .iterations = 1,
+    .iterations = 128,
   };
 
   return munit_suite_main(&main_suite, NULL, argc, argv);

@@ -52,20 +52,33 @@ vectors and/or scalars, the `const` ones are inputs while the non-const ones are
 | `vkm_add(a, b, result)` | Addition.                                                                                                                | $\vec{a} + \vec{b}$                              |
 | `vkm_sub(a, b, result)` | Subtraction.                                                                                                             | $\vec{a} - \vec{b}$                              |
 | `vkm_mul(a, b, result)` | Multiplication. For a pair of vectors, it's the component-wise multiplication.                                           | $\vec{a} \bullet \vec{b}$<br>$\vec{v}x$          |
-| `vkm_div(a, b, result)` | Multiplication. For a pair of vectors, it's the component-wise division.                                                 | $\vec{a} \oslash \vec{b}$<br>$\frac{\vec{v}}{x}$ |
+| `vkm_div(a, b, result)` | Division. For a pair of vectors, it's the component-wise division.                                                       | $\vec{a} \oslash \vec{b}$<br>$\frac{\vec{v}}{x}$ |
 | `vkm_sqrt(x)`           | Square root of a scalar.                                                                                                 | $\sqrt{x}$                                       |
 | `vkm_dot(a, b)`         | Scalar product AKA dot product.                                                                                          | $\vec{a} \cdot \vec{b}$                          |
-| `vkm_cross(a, b)`       | Vector product AKA cross product.                                                                                        | $\vec{a} \times \vec{b}$                         |
+| `vkm_cross(a, b, result)` | Vector product AKA cross product.                                                                                      | $\vec{a} \times \vec{b}$                         |
 | `vkm_sqr_magnitude(v)`  | Squared magnitude of a vector. Avoids a potentially expensive square root to save performance when it's fine to do this. | $\|\vec{v}\|^2$                                  |
 | `vkm_magnitude(v)`      | Magnitude of a vector.                                                                                                   | $\|\vec{v}\|$                                    |
-| `vkm_normalize(v)`      | Normalizes the given vector.                                                                                             | $\frac{\vec{v}}{\|\vec{v}\|}$                    |
+| `vkm_normalize(v, result)` | Normalizes a floating-point vector. A zero input produces a zero vector.                                               | $\frac{\vec{v}}{\|\vec{v}\|}$                    |
 | `vkm_clear(v)`          | Set all of the vector's components to 0.                                                                                 | $\vec{0}$                                        |
-| `vkm_invert(v)`         | Negate all of a vector's components.                                                                                     | $-\vec{a}$                                       |
+| `vkm_invert(v, result)` | Negate all of a signed vector's components.                                                                             | $-\vec{a}$                                       |
 | `vkm_eq(a, b)`          | Returns `true` when all of the corresponding components of the vectors are equal.                                        | $\vec{a} = \vec{b}$                              |
 | `vkm_lt(a, b)`          | Returns `true` when all of the corresponding first vector's components are less than the second's.                       | $\vec{a} < \vec{b}$                              |
 | `vkm_gt(a, b)`          | Returns `true` when all of the corresponding first vector's components are greater than the second's.                    | $\vec{a} > \vec{b}$                              |
 | `vkm_le(a, b)`          | Returns `true` when all of the corresponding first vector's components are less than or equal to the second's.           | $\vec{a} \leq \vec{b}$                           |
 | `vkm_ge(a, b)`          | Returns `true` when all of the corresponding first vector's components are greater than or equal to the second's.        | $\vec{a} \geq \vec{b}$                           |
+
+Integer `vkm_magnitude` truncates fractional lengths and caps the result at the maximum of the
+component type. Signed integer `vkm_abs` also returns the type's maximum for its minimum input.
+Floating-point `vkm_magnitude` and `vkm_normalize` square the components in their own type. Extreme
+inputs can overflow or underflow at that step.
+
+The axis passed to `vkm_make_rotation` or `vkm_rotate` and the quaternion passed to
+`vkm_quat_to_mat4` must have finite, nonzero squared lengths. `vkm_look_at` requires distinct eye
+and target points. `vkm_look_rotation` takes a normalized direction. Both need an up vector that
+forms a nonzero cross product with the viewing direction.
+
+`vkm_invert` uses single precision to invert a nonsingular `vkm_mat4`. Pass the same matrix as both
+arguments to invert it in place.
 
 ## [Flecs](https://www.flecs.dev/flecs/) module
 
@@ -73,16 +86,16 @@ This library provides the `cvkm` module, providing components useful for graphic
 themselves). Define `CVKM_ENABLE_FLECS` project-wide, define `CVKM_FLECS_IMPLEMENTATION` in **one** `.c` file before
 including `cvkm.h`, then you can do `ECS_IMPORT(world, cvkm);`
 
-| Component         | Equivalent  |
-|-------------------|-------------|
-| `Position2`       | `vkm_vec2`  |
-| `Position3`       | `vkm_vec3`  |
-| `DoublePosition2` | `vkm_dvec2` |
-| `DoublePosition3` | `vkm_dvec3` |
-| `Velocity2`       | `vkm_vec2`  |
-| `Velocity3`       | `vkm_vec3`  |
-| `Mass`            | `float`     |
-| `Damping`         | `float`     |
+| Component          | Equivalent  |
+|--------------------|-------------|
+| `Position2D`       | `vkm_vec2`  |
+| `Position3D`       | `vkm_vec3`  |
+| `DoublePosition2D` | `vkm_dvec2` |
+| `DoublePosition3D` | `vkm_dvec3` |
+| `Velocity2D`       | `vkm_vec2`  |
+| `Velocity3D`       | `vkm_vec3`  |
+| `Mass`             | `float`     |
+| `Damping`          | `float`     |
 
 ## Testing
 Do a standard CMake build to build the tests. CTest is supported.
@@ -93,13 +106,13 @@ as parameters, since the commas are taken as parameter separators. For example:
 
 ```c
 // This won't compile.
-vkm_add(&(cvkm_vec2){ 1.0f, 2.0f }, &vec, &vec);
+vkm_add(&(vkm_vec2){ { 1.0f, 2.0f } }, &vec, &vec);
 ```
 
 I haven't found a workaround for this that works in every case other than surrounding the offending parameter with parenthesis:
 
 ```c
-vkm_add((&(cvkm_vec2){ 1.0f, 2.0f }), &vec, &vec);
+vkm_add((&(vkm_vec2){ { 1.0f, 2.0f } }), &vec, &vec);
 ```
 
 ## Motivation
