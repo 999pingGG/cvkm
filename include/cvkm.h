@@ -2091,23 +2091,7 @@ static void vkm_euler_to_mat4(const vkm_vec3* euler, vkm_mat4* result) {
   result->m33 = 1.0f;
 }
 
-static void vkm_euler_to_quat_lh(const vkm_vec3* euler, vkm_quat* result) {
-  const float x_sine = vkm_sin(euler->x * 0.5f);
-  const float x_cosine = vkm_cos(euler->x * 0.5f);
-  const float y_sine = vkm_sin(euler->y * 0.5f);
-  const float y_cosine = vkm_cos(euler->y * 0.5f);
-  const float z_sine = -vkm_sin(euler->z * 0.5f);
-  const float z_cosine = vkm_cos(euler->z * 0.5f);
-
-  *result = (vkm_quat){ {
-    x_cosine * y_sine * z_sine + x_sine * y_cosine * z_cosine,
-    x_cosine * y_sine * z_cosine - x_sine * y_cosine * z_sine,
-    x_cosine * y_cosine * z_sine + x_sine * y_sine * z_cosine,
-    x_cosine * y_cosine * z_cosine - x_sine * y_sine * z_sine,
-  } };
-}
-
-static void vkm_euler_to_quat_rh(const vkm_vec3* euler, vkm_versor* result) {
+static void vkm_euler_to_quat(const vkm_vec3* euler, vkm_versor* result) {
   const float x_sine = vkm_sin(euler->x * 0.5f);
   const float x_cosine = vkm_cos(euler->x * 0.5f);
   const float y_sine = vkm_sin(euler->y * 0.5f);
@@ -2225,11 +2209,9 @@ static void vkm_look_at_rh(const vkm_vec3* eye, const vkm_vec3* target, const vk
 }
 
 #ifdef CVKM_LH
-#define vkm_euler_to_quat vkm_euler_to_quat_lh
 #define vkm_look_rotation vkm_look_rotation_lh
 #define vkm_look_at vkm_look_at_lh
 #else
-#define vkm_euler_to_quat vkm_euler_to_quat_rh
 #define vkm_look_rotation vkm_look_rotation_rh
 #define vkm_look_at vkm_look_at_rh
 #endif

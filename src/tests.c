@@ -404,6 +404,29 @@ static MunitResult rotation_conversions(const MunitParameter* params, void* user
   vkm_make_rotation(0.0f, &axis, &matrix);
   assert_mat4_close(&matrix, &identity);
 
+  const vkm_vec3 angles[] = {
+    { { 0, 0, CVKM_PI_2_F } },
+    { { 0.7f, -0.3f, 1.2f } },
+    { { 0.2f, CVKM_PI_2_F, 0.4f } },
+    { { 0.2f, -CVKM_PI_2_F, 0.4f } },
+  };
+  for (size_t i = 0; i < sizeof(angles) / sizeof(*angles); ++i) {
+    vkm_euler_to_quat(&angles[i], &quaternion);
+    vkm_quat_to_mat4(&quaternion, &from_quat);
+    vkm_euler_to_mat4(&angles[i], &matrix);
+    assert_mat4_close(&matrix, &from_quat);
+    vkm_vec3 recovered;
+    vkm_mat4_to_euler(&matrix, &recovered);
+    vkm_euler_to_quat(&recovered, &quaternion);
+    vkm_quat_to_mat4(&quaternion, &from_quat);
+    assert_mat4_close(&matrix, &from_quat);
+  }
+  const vkm_vec3 z_axis = { { 0, 0, 1 } };
+  vkm_make_rotation(CVKM_PI_2_F, &z_axis, &matrix);
+  vkm_euler_to_quat(&angles[0], &quaternion);
+  vkm_quat_to_mat4(&quaternion, &from_quat);
+  assert_mat4_close(&matrix, &from_quat);
+
   const vkm_vec3 gimbal_lock = { { 0.2f, CVKM_PI_2_F, 0.4f } };
   vkm_vec3 euler;
   matrix.m03 = matrix.m13 = matrix.m23 = 1.0f;
