@@ -424,27 +424,69 @@ typedef vkm_quat vkm_versor;
 #define CVKM_QUAT_IDENTITY ((vkm_quat){ { 0.0f, 0.0f, 0.0f, 1.0f } })
 
 typedef union vkm_mat3 {
-  vkm_vec3 columns[3];
   struct {
     float m00, m01, m02;
     float m10, m11, m12;
     float m20, m21, m22;
   };
+  vkm_vec3 columns[3];
   float raw[9];
 } vkm_mat3;
 
 typedef union vkm_mat4 {
-  vkm_vec4 columns[4];
   struct {
     float m00, m01, m02, m03;
     float m10, m11, m12, m13;
     float m20, m21, m22, m23;
     float m30, m31, m32, m33;
   };
+  vkm_vec4 columns[4];
   float raw[16];
 } vkm_mat4;
 
-#define CVKM_MAT3_IDENTITY_INIT { {\
+typedef vkm_vec2 vkm_position2d;
+typedef vkm_vec3 vkm_position3d;
+typedef vkm_vec4 vkm_position4d;
+typedef vkm_dvec2 vkm_double_position2d;
+typedef vkm_dvec3 vkm_double_position3d;
+typedef vkm_dvec4 vkm_double_position4d;
+typedef float vkm_rotation2d;
+typedef vkm_versor vkm_rotation3d;
+typedef float vkm_uniform_scale;
+typedef vkm_vec2 vkm_scale2d;
+typedef vkm_vec3 vkm_scale3d;
+typedef vkm_vec4 vkm_scale4d;
+typedef struct vkm_transform2d {
+  vkm_vec2 position;
+  float rotation;
+  vkm_vec2 scale;
+} vkm_transform2d;
+
+typedef struct vkm_transform3d {
+  vkm_vec3 position;
+  vkm_quat rotation;
+  vkm_vec3 scale;
+} vkm_transform3d;
+
+#define CVKM_TRANSFORM2D_IDENTITY ((vkm_transform2d){ .scale = CVKM_VEC2_ONE_INIT })
+#define CVKM_TRANSFORM3D_IDENTITY ((vkm_transform3d){ .rotation.w = 1.0f, .scale = CVKM_VEC3_ONE_INIT })
+typedef vkm_vec2 vkm_velocity2d;
+typedef vkm_vec3 vkm_velocity3d;
+typedef vkm_vec4 vkm_velocity4d;
+typedef vkm_vec2 vkm_acceleration2d;
+typedef vkm_vec3 vkm_acceleration3d;
+typedef vkm_vec4 vkm_acceleration4d;
+typedef vkm_vec2 vkm_force2d;
+typedef vkm_vec3 vkm_force3d;
+typedef vkm_vec4 vkm_force4d;
+typedef float vkm_mass;
+typedef float vkm_damping;
+typedef vkm_vec2 vkm_gravity2d;
+typedef vkm_vec3 vkm_gravity3d;
+typedef vkm_vec4 vkm_gravity4d;
+typedef float vkm_gravity_scale;
+
+#define CVKM_MAT3_IDENTITY_INIT { .columns = {\
   { { 1.0f, 0.0f, 0.0f } },\
   { { 0.0f, 1.0f, 0.0f } },\
   { { 0.0f, 0.0f, 1.0f } },\
@@ -452,7 +494,7 @@ typedef union vkm_mat4 {
 
 #define CVKM_MAT3_IDENTITY ((vkm_mat3)CVKM_MAT3_IDENTITY_INIT)
 
-#define CVKM_MAT4_IDENTITY_INIT { {\
+#define CVKM_MAT4_IDENTITY_INIT { .columns = {\
   { { 1.0f, 0.0f, 0.0f, 0.0f } },\
   { { 0.0f, 1.0f, 0.0f, 0.0f } },\
   { { 0.0f, 0.0f, 1.0f, 0.0f } },\
@@ -689,6 +731,7 @@ static void vkm_quat_mul(const vkm_quat* p, const vkm_quat* q, vkm_quat* result)
 
 #define vkm_mul(a, b, result) _Generic(result,\
   CVKM_VECTOR_TYPES(CVKM_BASIC_OPERATIONS, CVKM_COMMA, mul, b),\
+  vkm_mat3*: vkm_mat3_mul,\
   vkm_mat4*: vkm_mat4_mul,\
   vkm_quat*: vkm_quat_mul\
 )(a, b, result)
@@ -1506,30 +1549,50 @@ static float vkm_quat_magnitude(const vkm_quat* quaternion) {
   return sqrtf(vkm_quat_sqr_magnitude(quaternion));
 }
 
+static void vkm_quat_normalize(const vkm_quat* quaternion, vkm_quat* result) {
+  const float factor = 1.0f / vkm_quat_magnitude(quaternion);
+  for (int index = 0; index < 4; ++index) {
+    result->raw[index] = quaternion->raw[index] * factor;
+  }
+}
+
+// Inverse rows are scaled cross products of the input columns.
+static void cvkm_inverse_rows(const vkm_vec3* columns, vkm_vec3* rows) {
+  vkm_vec3_cross(columns + 1, columns + 2, rows);
+  vkm_vec3_cross(columns + 2, columns, rows + 1);
+  vkm_vec3_cross(columns, columns + 1, rows + 2);
+  const float factor = 1.0f / vkm_vec3_dot(columns, rows);
+  for (int index = 0; index < 3; ++index) {
+    vkm_vec3_mul_scalar(rows + index, factor, rows + index);
+  }
+}
+
+static void vkm_mat3_invert(const vkm_mat3* matrix, vkm_mat3* result) {
+  vkm_vec3 rows[3];
+  cvkm_inverse_rows(matrix->columns, rows);
+  *result = (vkm_mat3){
+    .m00 = rows[0].x, .m01 = rows[1].x, .m02 = rows[2].x,
+    .m10 = rows[0].y, .m11 = rows[1].y, .m12 = rows[2].y,
+    .m20 = rows[0].z, .m21 = rows[1].z, .m22 = rows[2].z,
+  };
+}
+
 static void cvkm_mat4_invert_affine(const vkm_mat4* mat, vkm_mat4* result) {
-  const vkm_vec3 column0 = { { mat->m00, mat->m01, mat->m02 } };
-  const vkm_vec3 column1 = { { mat->m10, mat->m11, mat->m12 } };
-  const vkm_vec3 column2 = { { mat->m20, mat->m21, mat->m22 } };
+  const vkm_vec3 columns[] = {
+    { { mat->m00, mat->m01, mat->m02 } },
+    { { mat->m10, mat->m11, mat->m12 } },
+    { { mat->m20, mat->m21, mat->m22 } },
+  };
   const vkm_vec3 translation = { { mat->m30, mat->m31, mat->m32 } };
-  vkm_vec3 row0, row1, row2;
-
-  // The cross products form the rows of the inverse linear part after scaling.
-  vkm_vec3_cross(&column1, &column2, &row0);
-  vkm_vec3_cross(&column2, &column0, &row1);
-  vkm_vec3_cross(&column0, &column1, &row2);
-  const float inverse_determinant = 1.0f / vkm_vec3_dot(&column0, &row0);
-
-  vkm_vec3_mul_scalar(&row0, inverse_determinant, &row0);
-  vkm_vec3_mul_scalar(&row1, inverse_determinant, &row1);
-  vkm_vec3_mul_scalar(&row2, inverse_determinant, &row2);
-
+  vkm_vec3 rows[3];
+  cvkm_inverse_rows(columns, rows);
   *result = (vkm_mat4){
-    .m00 = row0.x, .m01 = row1.x, .m02 = row2.x,
-    .m10 = row0.y, .m11 = row1.y, .m12 = row2.y,
-    .m20 = row0.z, .m21 = row1.z, .m22 = row2.z,
-    .m30 = -vkm_vec3_dot(&row0, &translation),
-    .m31 = -vkm_vec3_dot(&row1, &translation),
-    .m32 = -vkm_vec3_dot(&row2, &translation),
+    .m00 = rows[0].x, .m01 = rows[1].x, .m02 = rows[2].x,
+    .m10 = rows[0].y, .m11 = rows[1].y, .m12 = rows[2].y,
+    .m20 = rows[0].z, .m21 = rows[1].z, .m22 = rows[2].z,
+    .m30 = -vkm_vec3_dot(&rows[0], &translation),
+    .m31 = -vkm_vec3_dot(&rows[1], &translation),
+    .m32 = -vkm_vec3_dot(&rows[2], &translation),
     .m33 = 1.0f,
   };
 }
@@ -1620,6 +1683,7 @@ static void vkm_mat4_transpose(const vkm_mat4* mat, vkm_mat4* result) {
 #define vkm_length(...) vkm_magnitude(__VA_ARGS__)
 
 #define vkm_normalize(vec, result) _Generic(result,\
+  vkm_quat*: vkm_quat_normalize,\
   vkm_vec2*: vkm_vec2_normalize,\
   vkm_dvec2*: vkm_dvec2_normalize,\
   vkm_vec3*: vkm_vec3_normalize,\
@@ -1651,6 +1715,8 @@ static void vkm_mat4_transpose(const vkm_mat4* mat, vkm_mat4* result) {
   vkm_lvec4*: vkm_lvec4_invert,\
   vkm_vec4*: vkm_vec4_invert,\
   vkm_dvec4*: vkm_dvec4_invert,\
+  vkm_quat*: vkm_quat_invert,\
+  vkm_mat3*: vkm_mat3_invert,\
   vkm_mat4*: vkm_mat4_invert\
 )(a, result)
 
@@ -1903,6 +1969,54 @@ static void vkm_perspective_rh_no(
 #define vkm_perspective vkm_perspective_rh_no
 #endif
 
+// Column-wise operations for square float matrices.
+#define CVKM_MATRIX_OPERATIONS(dim) \
+static void vkm_mat##dim##_add(const vkm_mat##dim* left, const vkm_mat##dim* right, vkm_mat##dim* result) {\
+  for (int index = 0; index < dim; ++index) {\
+    vkm_vec##dim##_add(left->columns + index, right->columns + index, result->columns + index);\
+  }\
+}\
+static void vkm_mat##dim##_sub(const vkm_mat##dim* left, const vkm_mat##dim* right, vkm_mat##dim* result) {\
+  for (int index = 0; index < dim; ++index) {\
+    vkm_vec##dim##_sub(left->columns + index, right->columns + index, result->columns + index);\
+  }\
+}\
+static void vkm_mat##dim##_mul_scalar(const vkm_mat##dim* left, float scalar, vkm_mat##dim* result) {\
+  for (int index = 0; index < dim; ++index) {\
+    vkm_vec##dim##_mul_scalar(left->columns + index, scalar, result->columns + index);\
+  }\
+}\
+static void vkm_mat##dim##_div_scalar(const vkm_mat##dim* left, float scalar, vkm_mat##dim* result) {\
+  for (int index = 0; index < dim; ++index) {\
+    vkm_vec##dim##_div_scalar(left->columns + index, scalar, result->columns + index);\
+  }\
+}\
+static void vkm_mat##dim##_negate(const vkm_mat##dim* left, vkm_mat##dim* result) {\
+  for (int index = 0; index < dim; ++index) {\
+    vkm_vec##dim##_invert(left->columns + index, result->columns + index);\
+  }\
+}
+
+CVKM_MATRIX_OPERATIONS(3)
+CVKM_MATRIX_OPERATIONS(4)
+#undef CVKM_MATRIX_OPERATIONS
+
+static void vkm_mat3_mul_vec3(const vkm_mat3* matrix, const vkm_vec3* vector, vkm_vec3* result) {
+  vkm_vec3 product;
+  vkm_vec3_mul_scalar(matrix->columns, vector->x, &product);
+  vkm_vec3_muladd_scalar(matrix->columns + 1, vector->y, &product);
+  vkm_vec3_muladd_scalar(matrix->columns + 2, vector->z, &product);
+  *result = product;
+}
+
+static void vkm_mat3_mul(const vkm_mat3* left, const vkm_mat3* right, vkm_mat3* result) {
+  vkm_mat3 product;
+  for (int column = 0; column < 3; ++column) {
+    vkm_mat3_mul_vec3(left, right->columns + column, product.columns + column);
+  }
+  *result = product;
+}
+
 // Combine the first three columns for rotation and affine products.
 static void cvkm_mat4_mul_column3(const vkm_mat4* a, const vkm_vec4* b, vkm_vec4* result) {
   vkm_vec4_mul_scalar(a->columns, b->x, result);
@@ -1910,11 +2024,17 @@ static void cvkm_mat4_mul_column3(const vkm_mat4* a, const vkm_vec4* b, vkm_vec4
   vkm_vec4_muladd_scalar(a->columns + 2, b->z, result);
 }
 
+static void vkm_mat4_mul_vec4(const vkm_mat4* matrix, const vkm_vec4* vector, vkm_vec4* result) {
+  vkm_vec4 product;
+  cvkm_mat4_mul_column3(matrix, vector, &product);
+  vkm_vec4_muladd_scalar(matrix->columns + 3, vector->w, &product);
+  *result = product;
+}
+
 static void vkm_mat4_mul(const vkm_mat4* a, const vkm_mat4* b, vkm_mat4* result) {
   vkm_mat4 product;
   for (int column = 0; column < 4; ++column) {
-    cvkm_mat4_mul_column3(a, b->columns + column, product.columns + column);
-    vkm_vec4_muladd_scalar(a->columns + 3, b->columns[column].w, product.columns + column);
+    vkm_mat4_mul_vec4(a, b->columns + column, product.columns + column);
   }
   *result = product;
 }
@@ -2225,6 +2345,157 @@ static void vkm_quat_conjugate(const vkm_quat* quaternion, vkm_quat* result) {
   } };
 }
 
+static void vkm_quat_invert(const vkm_quat* quaternion, vkm_quat* result) {
+  const float factor = 1.0f / vkm_quat_sqr_magnitude(quaternion);
+  vkm_quat_conjugate(quaternion, result);
+  for (int index = 0; index < 4; ++index) {
+    result->raw[index] *= factor;
+  }
+}
+
+static void vkm_quat_to_euler(const vkm_quat* quaternion, vkm_vec3* result) {
+  vkm_mat4 matrix;
+  vkm_quat_to_mat4(quaternion, &matrix);
+  vkm_mat4_to_euler(&matrix, result);
+}
+
+static void vkm_quat_rotate_vec3(const vkm_quat* rotation, const vkm_vec3* vector, vkm_vec3* result) {
+  const vkm_vec3 axis = { { rotation->x, rotation->y, rotation->z } };
+  vkm_vec3 first, second;
+  vkm_vec3_cross(&axis, vector, &first);
+  vkm_vec3_cross(&axis, &first, &second);
+  vkm_vec3_muladd_scalar(&first, rotation->w, &second);
+  *result = *vector;
+  vkm_vec3_muladd_scalar(&second, 2.0f / vkm_quat_sqr_magnitude(rotation), result);
+}
+
+static void vkm_transform2d_to_mat3(const vkm_transform2d* transform, vkm_mat3* result) {
+  const float cosine = cosf(transform->rotation);
+  const float sine = sinf(transform->rotation);
+  *result = (vkm_mat3){
+    .m00 = cosine * transform->scale.x, .m01 = sine * transform->scale.x,
+    .m10 = -sine * transform->scale.y, .m11 = cosine * transform->scale.y,
+    .m20 = transform->position.x, .m21 = transform->position.y, .m22 = 1.0f,
+  };
+}
+
+static void vkm_transform3d_to_mat4(const vkm_transform3d* transform, vkm_mat4* result) {
+  vkm_quat_to_mat4(&transform->rotation, result);
+  vkm_scale(result, &transform->scale);
+  result->m30 = transform->position.x;
+  result->m31 = transform->position.y;
+  result->m32 = transform->position.z;
+}
+
+static void vkm_mat3_transform_vector(const vkm_mat3* matrix, const vkm_vec2* vector, vkm_vec2* result) {
+  *result = (vkm_vec2){
+    .x = matrix->m00 * vector->x + matrix->m10 * vector->y,
+    .y = matrix->m01 * vector->x + matrix->m11 * vector->y,
+  };
+}
+
+static void vkm_mat3_transform_point(const vkm_mat3* matrix, const vkm_vec2* point, vkm_vec2* result) {
+  vkm_mat3_transform_vector(matrix, point, result);
+  result->x += matrix->m20;
+  result->y += matrix->m21;
+}
+
+static bool vkm_mat3_project_point(const vkm_mat3* matrix, const vkm_vec2* point, vkm_vec2* result) {
+  const float divisor = matrix->m02 * point->x + matrix->m12 * point->y + matrix->m22;
+  if (divisor == 0.0f) {
+    return false;
+  }
+  vkm_mat3_transform_point(matrix, point, result);
+  vkm_vec2_mul_scalar(result, 1.0f / divisor, result);
+  return true;
+}
+
+static void vkm_mat3_translation(const vkm_vec2* position, vkm_mat3* result) {
+  *result = CVKM_MAT3_IDENTITY;
+  result->m20 = position->x;
+  result->m21 = position->y;
+}
+
+static void vkm_mat3_scaling(const vkm_vec2* scale, vkm_mat3* result) {
+  *result = (vkm_mat3){
+    .m00 = scale->x,
+    .m11 = scale->y,
+    .m22 = 1.0f,
+  };
+}
+
+static void vkm_transform2d_compose(const vkm_transform2d* parent, const vkm_transform2d* child, vkm_mat3* result) {
+  vkm_mat3 left, right;
+  vkm_transform2d_to_mat3(parent, &left);
+  vkm_transform2d_to_mat3(child, &right);
+  vkm_mat3_mul(&left, &right, result);
+}
+
+static void vkm_mat4_transform_vector(const vkm_mat4* matrix, const vkm_vec3* vector, vkm_vec3* result) {
+  *result = (vkm_vec3){
+    .x = matrix->m00 * vector->x + matrix->m10 * vector->y + matrix->m20 * vector->z,
+    .y = matrix->m01 * vector->x + matrix->m11 * vector->y + matrix->m21 * vector->z,
+    .z = matrix->m02 * vector->x + matrix->m12 * vector->y + matrix->m22 * vector->z,
+  };
+}
+
+static void vkm_mat4_transform_point(const vkm_mat4* matrix, const vkm_vec3* point, vkm_vec3* result) {
+  vkm_mat4_transform_vector(matrix, point, result);
+  result->x += matrix->m30;
+  result->y += matrix->m31;
+  result->z += matrix->m32;
+}
+
+static bool vkm_mat4_project_point(const vkm_mat4* matrix, const vkm_vec3* point, vkm_vec3* result) {
+  const float divisor = matrix->m03 * point->x + matrix->m13 * point->y + matrix->m23 * point->z + matrix->m33;
+  if (divisor == 0.0f) {
+    return false;
+  }
+  vkm_mat4_transform_point(matrix, point, result);
+  vkm_vec3_mul_scalar(result, 1.0f / divisor, result);
+  return true;
+}
+
+static void vkm_mat4_translation(const vkm_vec3* position, vkm_mat4* result) {
+  *result = CVKM_MAT4_IDENTITY;
+  result->m30 = position->x;
+  result->m31 = position->y;
+  result->m32 = position->z;
+}
+
+static void vkm_mat4_scaling(const vkm_vec3* scale, vkm_mat4* result) {
+  *result = (vkm_mat4){
+    .m00 = scale->x,
+    .m11 = scale->y,
+    .m22 = scale->z,
+    .m33 = 1.0f,
+  };
+}
+
+static void vkm_transform3d_compose(const vkm_transform3d* parent, const vkm_transform3d* child, vkm_mat4* result) {
+  vkm_mat4 left, right;
+  vkm_transform3d_to_mat4(parent, &left);
+  vkm_transform3d_to_mat4(child, &right);
+  vkm_mat4_mul_transform(&left, &right, result);
+}
+
+static void vkm_mat3_rotation(float angle, vkm_mat3* result) {
+  vkm_transform2d transform = CVKM_TRANSFORM2D_IDENTITY;
+  transform.rotation = angle;
+  vkm_transform2d_to_mat3(&transform, result);
+}
+
+static void vkm_mat4_view(const vkm_vec3* position, const vkm_quat* rotation, vkm_mat4* result) {
+  vkm_quat inverse;
+  vkm_quat_conjugate(rotation, &inverse);
+  vkm_quat_to_mat4(&inverse, result);
+  vkm_vec3 offset;
+  vkm_mat4_transform_vector(result, position, &offset);
+  result->m30 = -offset.x;
+  result->m31 = -offset.y;
+  result->m32 = -offset.z;
+}
+
 #define vkm_deg2rad(angle) _Generic(angle,\
   float: (angle) * CVKM_DEG2RAD_F,\
   double: (angle) * CVKM_DEG2RAD\
@@ -2234,166 +2505,83 @@ static void vkm_quat_conjugate(const vkm_quat* quaternion, vkm_quat* result) {
   double: (angle) * CVKM_RAD2DEG\
 )
 
-typedef vkm_vec2 Position2D;
-typedef vkm_vec3 Position3D;
-typedef vkm_vec4 Position4D;
-typedef vkm_dvec2 DoublePosition2D;
-typedef vkm_dvec3 DoublePosition3D;
-typedef vkm_dvec4 DoublePosition4D;
-typedef float Rotation2D;
-typedef vkm_versor Rotation3D;
-typedef float Scale;
-typedef vkm_vec2 Scale2D;
-typedef vkm_vec3 Scale3D;
-typedef vkm_vec4 Scale4D;
-typedef vkm_mat4 Transform;
-typedef vkm_vec2 Velocity2D;
-typedef vkm_vec3 Velocity3D;
-typedef vkm_vec4 Velocity4D;
-typedef vkm_vec2 Acceleration2D;
-typedef vkm_vec3 Acceleration3D;
-typedef vkm_vec4 Acceleration4D;
-typedef vkm_vec2 Force2D;
-typedef vkm_vec3 Force3D;
-typedef vkm_vec4 Force4D;
-typedef float Mass;
-typedef float Damping;
-typedef vkm_vec2 Gravity2D;
-typedef vkm_vec3 Gravity3D;
-typedef vkm_vec4 Gravity4D;
-typedef float GravityScale;
-
 #ifdef CVKM_ENABLE_FLECS
-extern ECS_COMPONENT_DECLARE(vkm_bvec2);
-extern ECS_COMPONENT_DECLARE(vkm_ubvec2);
-extern ECS_COMPONENT_DECLARE(vkm_svec2);
-extern ECS_COMPONENT_DECLARE(vkm_usvec2);
-extern ECS_COMPONENT_DECLARE(vkm_ivec2);
-extern ECS_COMPONENT_DECLARE(vkm_uvec2);
-extern ECS_COMPONENT_DECLARE(vkm_lvec2);
-extern ECS_COMPONENT_DECLARE(vkm_ulvec2);
-extern ECS_COMPONENT_DECLARE(vkm_vec2);
-extern ECS_COMPONENT_DECLARE(vkm_dvec2);
-extern ECS_COMPONENT_DECLARE(vkm_bvec3);
-extern ECS_COMPONENT_DECLARE(vkm_ubvec3);
-extern ECS_COMPONENT_DECLARE(vkm_svec3);
-extern ECS_COMPONENT_DECLARE(vkm_usvec3);
-extern ECS_COMPONENT_DECLARE(vkm_ivec3);
-extern ECS_COMPONENT_DECLARE(vkm_uvec3);
-extern ECS_COMPONENT_DECLARE(vkm_lvec3);
-extern ECS_COMPONENT_DECLARE(vkm_ulvec3);
-extern ECS_COMPONENT_DECLARE(vkm_vec3);
-extern ECS_COMPONENT_DECLARE(vkm_dvec3);
-extern ECS_COMPONENT_DECLARE(vkm_bvec4);
-extern ECS_COMPONENT_DECLARE(vkm_ubvec4);
-extern ECS_COMPONENT_DECLARE(vkm_svec4);
-extern ECS_COMPONENT_DECLARE(vkm_usvec4);
-extern ECS_COMPONENT_DECLARE(vkm_ivec4);
-extern ECS_COMPONENT_DECLARE(vkm_uvec4);
-extern ECS_COMPONENT_DECLARE(vkm_lvec4);
-extern ECS_COMPONENT_DECLARE(vkm_ulvec4);
-extern ECS_COMPONENT_DECLARE(vkm_vec4);
-extern ECS_COMPONENT_DECLARE(vkm_dvec4);
-extern ECS_COMPONENT_DECLARE(vkm_mat3);
-extern ECS_COMPONENT_DECLARE(vkm_mat4);
-extern ECS_COMPONENT_DECLARE(vkm_quat);
-extern ECS_COMPONENT_DECLARE(vkm_versor);
-extern ECS_COMPONENT_DECLARE(Position2D);
-extern ECS_COMPONENT_DECLARE(Position3D);
-extern ECS_COMPONENT_DECLARE(Position4D);
-extern ECS_COMPONENT_DECLARE(DoublePosition2D);
-extern ECS_COMPONENT_DECLARE(DoublePosition3D);
-extern ECS_COMPONENT_DECLARE(DoublePosition4D);
-extern ECS_COMPONENT_DECLARE(Rotation2D);
-extern ECS_COMPONENT_DECLARE(Rotation3D);
-extern ECS_COMPONENT_DECLARE(Scale);
-extern ECS_COMPONENT_DECLARE(Scale2D);
-extern ECS_COMPONENT_DECLARE(Scale3D);
-extern ECS_COMPONENT_DECLARE(Scale4D);
-extern ECS_COMPONENT_DECLARE(Transform);
-extern ECS_COMPONENT_DECLARE(Velocity2D);
-extern ECS_COMPONENT_DECLARE(Velocity3D);
-extern ECS_COMPONENT_DECLARE(Velocity4D);
-extern ECS_COMPONENT_DECLARE(Acceleration2D);
-extern ECS_COMPONENT_DECLARE(Acceleration3D);
-extern ECS_COMPONENT_DECLARE(Acceleration4D);
-extern ECS_COMPONENT_DECLARE(Force2D);
-extern ECS_COMPONENT_DECLARE(Force3D);
-extern ECS_COMPONENT_DECLARE(Force4D);
-extern ECS_COMPONENT_DECLARE(Mass);
-extern ECS_COMPONENT_DECLARE(Damping);
-extern ECS_COMPONENT_DECLARE(Gravity2D);
-extern ECS_COMPONENT_DECLARE(Gravity3D);
-extern ECS_COMPONENT_DECLARE(Gravity4D);
-extern ECS_COMPONENT_DECLARE(GravityScale);
+#define CVKM_COMPONENTS(component) \
+  component(vkm_bvec2, BVec2) \
+  component(vkm_ubvec2, UBVec2) \
+  component(vkm_svec2, SVec2) \
+  component(vkm_usvec2, USVec2) \
+  component(vkm_ivec2, IVec2) \
+  component(vkm_uvec2, UVec2) \
+  component(vkm_lvec2, LVec2) \
+  component(vkm_ulvec2, ULVec2) \
+  component(vkm_vec2, Vec2) \
+  component(vkm_dvec2, DVec2) \
+  component(vkm_bvec3, BVec3) \
+  component(vkm_ubvec3, UBVec3) \
+  component(vkm_svec3, SVec3) \
+  component(vkm_usvec3, USVec3) \
+  component(vkm_ivec3, IVec3) \
+  component(vkm_uvec3, UVec3) \
+  component(vkm_lvec3, LVec3) \
+  component(vkm_ulvec3, ULVec3) \
+  component(vkm_vec3, Vec3) \
+  component(vkm_dvec3, DVec3) \
+  component(vkm_bvec4, BVec4) \
+  component(vkm_ubvec4, UBVec4) \
+  component(vkm_svec4, SVec4) \
+  component(vkm_usvec4, USVec4) \
+  component(vkm_ivec4, IVec4) \
+  component(vkm_uvec4, UVec4) \
+  component(vkm_lvec4, LVec4) \
+  component(vkm_ulvec4, ULVec4) \
+  component(vkm_vec4, Vec4) \
+  component(vkm_dvec4, DVec4) \
+  component(vkm_mat3, Mat3) \
+  component(vkm_mat4, Mat4) \
+  component(vkm_quat, Quat) \
+  component(vkm_versor, Versor) \
+  component(vkm_position2d, Position2D) \
+  component(vkm_position3d, Position3D) \
+  component(vkm_position4d, Position4D) \
+  component(vkm_double_position2d, DoublePosition2D) \
+  component(vkm_double_position3d, DoublePosition3D) \
+  component(vkm_double_position4d, DoublePosition4D) \
+  component(vkm_rotation2d, Rotation2D) \
+  component(vkm_rotation3d, Rotation3D) \
+  component(vkm_uniform_scale, Scale) \
+  component(vkm_scale2d, Scale2D) \
+  component(vkm_scale3d, Scale3D) \
+  component(vkm_scale4d, Scale4D) \
+  component(vkm_transform2d, Transform2D) \
+  component(vkm_transform3d, Transform3D) \
+  component(vkm_velocity2d, Velocity2D) \
+  component(vkm_velocity3d, Velocity3D) \
+  component(vkm_velocity4d, Velocity4D) \
+  component(vkm_acceleration2d, Acceleration2D) \
+  component(vkm_acceleration3d, Acceleration3D) \
+  component(vkm_acceleration4d, Acceleration4D) \
+  component(vkm_force2d, Force2D) \
+  component(vkm_force3d, Force3D) \
+  component(vkm_force4d, Force4D) \
+  component(vkm_mass, Mass) \
+  component(vkm_damping, Damping) \
+  component(vkm_gravity2d, Gravity2D) \
+  component(vkm_gravity3d, Gravity3D) \
+  component(vkm_gravity4d, Gravity4D) \
+  component(vkm_gravity_scale, GravityScale)
+
+#ifdef CVKM_FLECS_IMPLEMENTATION
+#define CVKM_DECLARE_COMPONENT(type, name) ECS_COMPONENT_DECLARE(type);
+#else
+#define CVKM_DECLARE_COMPONENT(type, name) extern ECS_COMPONENT_DECLARE(type);
+#endif
+CVKM_COMPONENTS(CVKM_DECLARE_COMPONENT)
+#undef CVKM_DECLARE_COMPONENT
 
 void cvkmImport(ecs_world_t* world);
 
 #ifdef CVKM_FLECS_IMPLEMENTATION
-#include <stddef.h>
-
-ECS_COMPONENT_DECLARE(vkm_bvec2);
-ECS_COMPONENT_DECLARE(vkm_ubvec2);
-ECS_COMPONENT_DECLARE(vkm_svec2);
-ECS_COMPONENT_DECLARE(vkm_usvec2);
-ECS_COMPONENT_DECLARE(vkm_ivec2);
-ECS_COMPONENT_DECLARE(vkm_uvec2);
-ECS_COMPONENT_DECLARE(vkm_lvec2);
-ECS_COMPONENT_DECLARE(vkm_ulvec2);
-ECS_COMPONENT_DECLARE(vkm_vec2);
-ECS_COMPONENT_DECLARE(vkm_dvec2);
-ECS_COMPONENT_DECLARE(vkm_bvec3);
-ECS_COMPONENT_DECLARE(vkm_ubvec3);
-ECS_COMPONENT_DECLARE(vkm_svec3);
-ECS_COMPONENT_DECLARE(vkm_usvec3);
-ECS_COMPONENT_DECLARE(vkm_ivec3);
-ECS_COMPONENT_DECLARE(vkm_uvec3);
-ECS_COMPONENT_DECLARE(vkm_lvec3);
-ECS_COMPONENT_DECLARE(vkm_ulvec3);
-ECS_COMPONENT_DECLARE(vkm_vec3);
-ECS_COMPONENT_DECLARE(vkm_dvec3);
-ECS_COMPONENT_DECLARE(vkm_bvec4);
-ECS_COMPONENT_DECLARE(vkm_ubvec4);
-ECS_COMPONENT_DECLARE(vkm_svec4);
-ECS_COMPONENT_DECLARE(vkm_usvec4);
-ECS_COMPONENT_DECLARE(vkm_ivec4);
-ECS_COMPONENT_DECLARE(vkm_uvec4);
-ECS_COMPONENT_DECLARE(vkm_lvec4);
-ECS_COMPONENT_DECLARE(vkm_ulvec4);
-ECS_COMPONENT_DECLARE(vkm_vec4);
-ECS_COMPONENT_DECLARE(vkm_dvec4);
-ECS_COMPONENT_DECLARE(vkm_mat3);
-ECS_COMPONENT_DECLARE(vkm_mat4);
-ECS_COMPONENT_DECLARE(vkm_quat);
-ECS_COMPONENT_DECLARE(vkm_versor);
-ECS_COMPONENT_DECLARE(Position2D);
-ECS_COMPONENT_DECLARE(Position3D);
-ECS_COMPONENT_DECLARE(Position4D);
-ECS_COMPONENT_DECLARE(DoublePosition2D);
-ECS_COMPONENT_DECLARE(DoublePosition3D);
-ECS_COMPONENT_DECLARE(DoublePosition4D);
-ECS_COMPONENT_DECLARE(Rotation2D);
-ECS_COMPONENT_DECLARE(Rotation3D);
-ECS_COMPONENT_DECLARE(Scale);
-ECS_COMPONENT_DECLARE(Scale2D);
-ECS_COMPONENT_DECLARE(Scale3D);
-ECS_COMPONENT_DECLARE(Scale4D);
-ECS_COMPONENT_DECLARE(Transform);
-ECS_COMPONENT_DECLARE(Velocity2D);
-ECS_COMPONENT_DECLARE(Velocity3D);
-ECS_COMPONENT_DECLARE(Velocity4D);
-ECS_COMPONENT_DECLARE(Acceleration2D);
-ECS_COMPONENT_DECLARE(Acceleration3D);
-ECS_COMPONENT_DECLARE(Acceleration4D);
-ECS_COMPONENT_DECLARE(Force2D);
-ECS_COMPONENT_DECLARE(Force3D);
-ECS_COMPONENT_DECLARE(Force4D);
-ECS_COMPONENT_DECLARE(Mass);
-ECS_COMPONENT_DECLARE(Damping);
-ECS_COMPONENT_DECLARE(Gravity2D);
-ECS_COMPONENT_DECLARE(Gravity3D);
-ECS_COMPONENT_DECLARE(Gravity4D);
-ECS_COMPONENT_DECLARE(GravityScale);
 
 #define CVKM_SPAWN_ZERO_CTOR(type) static ECS_CTOR(type, ptr, {\
   *ptr = (type){ 0 };\
@@ -2433,24 +2621,24 @@ CVKM_SPAWN_ZERO_CTOR(vkm_lvec4)
 CVKM_SPAWN_ZERO_CTOR(vkm_ulvec4)
 CVKM_SPAWN_ZERO_CTOR(vkm_vec4)
 CVKM_SPAWN_ZERO_CTOR(vkm_dvec4)
-CVKM_SPAWN_ZERO_CTOR(Position2D)
-CVKM_SPAWN_ZERO_CTOR(Position3D)
-CVKM_SPAWN_ZERO_CTOR(Position4D)
-CVKM_SPAWN_ZERO_CTOR(DoublePosition2D)
-CVKM_SPAWN_ZERO_CTOR(DoublePosition3D)
-CVKM_SPAWN_ZERO_CTOR(DoublePosition4D)
-CVKM_SPAWN_ZERO_CTOR(Acceleration2D)
-CVKM_SPAWN_ZERO_CTOR(Acceleration3D)
-CVKM_SPAWN_ZERO_CTOR(Acceleration4D)
-CVKM_SPAWN_ZERO_CTOR(Force2D)
-CVKM_SPAWN_ZERO_CTOR(Force3D)
-CVKM_SPAWN_ZERO_CTOR(Force4D)
-CVKM_SPAWN_ZERO_CTOR(Rotation2D)
-CVKM_SPAWN_ZERO_CTOR(Velocity2D)
-CVKM_SPAWN_ZERO_CTOR(Velocity3D)
-CVKM_SPAWN_ZERO_CTOR(Velocity4D)
-CVKM_SPAWN_ONE_CTOR(Mass)
-CVKM_SPAWN_ONE_CTOR(GravityScale)
+CVKM_SPAWN_ZERO_CTOR(vkm_position2d)
+CVKM_SPAWN_ZERO_CTOR(vkm_position3d)
+CVKM_SPAWN_ZERO_CTOR(vkm_position4d)
+CVKM_SPAWN_ZERO_CTOR(vkm_double_position2d)
+CVKM_SPAWN_ZERO_CTOR(vkm_double_position3d)
+CVKM_SPAWN_ZERO_CTOR(vkm_double_position4d)
+CVKM_SPAWN_ZERO_CTOR(vkm_acceleration2d)
+CVKM_SPAWN_ZERO_CTOR(vkm_acceleration3d)
+CVKM_SPAWN_ZERO_CTOR(vkm_acceleration4d)
+CVKM_SPAWN_ZERO_CTOR(vkm_force2d)
+CVKM_SPAWN_ZERO_CTOR(vkm_force3d)
+CVKM_SPAWN_ZERO_CTOR(vkm_force4d)
+CVKM_SPAWN_ZERO_CTOR(vkm_rotation2d)
+CVKM_SPAWN_ZERO_CTOR(vkm_velocity2d)
+CVKM_SPAWN_ZERO_CTOR(vkm_velocity3d)
+CVKM_SPAWN_ZERO_CTOR(vkm_velocity4d)
+CVKM_SPAWN_ONE_CTOR(vkm_mass)
+CVKM_SPAWN_ONE_CTOR(vkm_gravity_scale)
 
 ECS_CTOR(vkm_mat3, ptr, {
   *ptr = CVKM_MAT3_IDENTITY;
@@ -2468,43 +2656,47 @@ ECS_CTOR(vkm_versor, ptr, {
   *ptr = CVKM_QUAT_IDENTITY;
 })
 
-ECS_CTOR(Rotation3D, ptr, {
+ECS_CTOR(vkm_rotation3d, ptr, {
   *ptr = CVKM_QUAT_IDENTITY;
 })
 
-ECS_CTOR(Scale, ptr, {
+ECS_CTOR(vkm_uniform_scale, ptr, {
   *ptr = 1.0f;
 })
 
-ECS_CTOR(Scale2D, ptr, {
-  *ptr = (Scale2D){ { 1.0f, 1.0f } };
+ECS_CTOR(vkm_scale2d, ptr, {
+  *ptr = (vkm_scale2d){ { 1.0f, 1.0f } };
 })
 
-ECS_CTOR(Scale3D, ptr, {
-  *ptr = (Scale3D){ { 1.0f, 1.0f, 1.0f } };
+ECS_CTOR(vkm_scale3d, ptr, {
+  *ptr = (vkm_scale3d){ { 1.0f, 1.0f, 1.0f } };
 })
 
-ECS_CTOR(Scale4D, ptr, {
-  *ptr = (Scale4D){ { 1.0f, 1.0f, 1.0f, 1.0f } };
+ECS_CTOR(vkm_scale4d, ptr, {
+  *ptr = (vkm_scale4d){ { 1.0f, 1.0f, 1.0f, 1.0f } };
 })
 
-ECS_CTOR(Transform, ptr, {
-  *ptr = CVKM_MAT4_IDENTITY;
+ECS_CTOR(vkm_transform2d, ptr, {
+  *ptr = CVKM_TRANSFORM2D_IDENTITY;
 })
 
-ECS_CTOR(Damping, ptr, {
+ECS_CTOR(vkm_transform3d, ptr, {
+  *ptr = CVKM_TRANSFORM3D_IDENTITY;
+})
+
+ECS_CTOR(vkm_damping, ptr, {
   *ptr = 0.999f;
 })
 
-ECS_CTOR(Gravity2D, ptr, {
+ECS_CTOR(vkm_gravity2d, ptr, {
   *ptr = (vkm_vec2){ { 0.0f, -9.80665f } };
 })
 
-ECS_CTOR(Gravity3D, ptr, {
+ECS_CTOR(vkm_gravity3d, ptr, {
   *ptr = (vkm_vec3){ { 0.0f, -9.80665f, 0.0f } };
 })
 
-ECS_CTOR(Gravity4D, ptr, {
+ECS_CTOR(vkm_gravity4d, ptr, {
   *ptr = (vkm_vec4){ { 0.0f, -9.80665f, 0.0f, 0.0f } };
 })
 
@@ -2515,7 +2707,7 @@ ECS_CTOR(Gravity4D, ptr, {
   .unit = unit_,\
 }
 
-#define CVKM_VEC2_COMPONENT(name, struct_type, member_type, unit_) ECS_COMPONENT_DEFINE(world, struct_type);\
+#define CVKM_VEC2_COMPONENT(struct_type, member_type, unit_) \
   ecs_struct(\
     world,\
     {\
@@ -2525,11 +2717,9 @@ ECS_CTOR(Gravity4D, ptr, {
         CVKM_MEMBER(y, member_type, struct_type, unit_),\
       },\
     }\
-  );\
-  ecs_set_name(world, ecs_id(struct_type), #name);\
-  ecs_set_symbol(world, ecs_id(struct_type), #name)
+  )
 
-#define CVKM_VEC3_COMPONENT(name, struct_type, member_type, unit_) ECS_COMPONENT_DEFINE(world, struct_type);\
+#define CVKM_VEC3_COMPONENT(struct_type, member_type, unit_) \
   ecs_struct(\
     world,\
     {\
@@ -2540,11 +2730,9 @@ ECS_CTOR(Gravity4D, ptr, {
         CVKM_MEMBER(z, member_type, struct_type, unit_),\
       },\
     }\
-  );\
-  ecs_set_name(world, ecs_id(struct_type), #name);\
-  ecs_set_symbol(world, ecs_id(struct_type), #name)
+  )
 
-#define CVKM_VEC4_COMPONENT(name, struct_type, member_type, unit_) ECS_COMPONENT_DEFINE(world, struct_type);\
+#define CVKM_VEC4_COMPONENT(struct_type, member_type, unit_) \
   ecs_struct(\
     world,\
     {\
@@ -2556,11 +2744,9 @@ ECS_CTOR(Gravity4D, ptr, {
         CVKM_MEMBER(w, member_type, struct_type, unit_),\
       },\
     }\
-  );\
-  ecs_set_name(world, ecs_id(struct_type), #name);\
-  ecs_set_symbol(world, ecs_id(struct_type), #name)
+  )
 
-#define CVKM_MAT4_COMPONENT(name, struct_type, member_type) ECS_COMPONENT_DEFINE(world, struct_type);\
+#define CVKM_MAT4_COMPONENT(struct_type, member_type) \
   ecs_struct(\
     world,\
     {\
@@ -2584,46 +2770,49 @@ ECS_CTOR(Gravity4D, ptr, {
         CVKM_MEMBER(m33, member_type, struct_type, 0),\
       },\
     }\
-  );\
-  ecs_set_name(world, ecs_id(struct_type), #name);\
-  ecs_set_symbol(world, ecs_id(struct_type), #name)
+  )
 
 void cvkmImport(ecs_world_t* world) {
   ECS_MODULE(world, cvkm);
-
   ECS_IMPORT(world, FlecsUnits);
 
-  CVKM_VEC2_COMPONENT(bvec2, vkm_bvec2, ecs_i8_t, 0);
-  CVKM_VEC2_COMPONENT(ubvec2, vkm_ubvec2, ecs_u8_t, 0);
-  CVKM_VEC2_COMPONENT(svec2, vkm_svec2, ecs_i16_t, 0);
-  CVKM_VEC2_COMPONENT(usvec2, vkm_usvec2, ecs_u16_t, 0);
-  CVKM_VEC2_COMPONENT(ivec2, vkm_ivec2, ecs_i32_t, 0);
-  CVKM_VEC2_COMPONENT(uvec2, vkm_uvec2, ecs_u32_t, 0);
-  CVKM_VEC2_COMPONENT(lvec2, vkm_lvec2, ecs_i64_t, 0);
-  CVKM_VEC2_COMPONENT(ulvec2, vkm_ulvec2, ecs_u64_t, 0);
-  CVKM_VEC2_COMPONENT(vec2, vkm_vec2, ecs_f32_t, 0);
-  CVKM_VEC2_COMPONENT(dvec2, vkm_dvec2, ecs_f64_t, 0);
-  CVKM_VEC3_COMPONENT(bvec3, vkm_bvec3, ecs_i8_t, 0);
-  CVKM_VEC3_COMPONENT(ubvec3, vkm_ubvec3, ecs_u8_t, 0);
-  CVKM_VEC3_COMPONENT(svec3, vkm_svec3, ecs_i16_t, 0);
-  CVKM_VEC3_COMPONENT(usvec3, vkm_usvec3, ecs_u16_t, 0);
-  CVKM_VEC3_COMPONENT(ivec3, vkm_ivec3, ecs_i32_t, 0);
-  CVKM_VEC3_COMPONENT(uvec3, vkm_uvec3, ecs_u32_t, 0);
-  CVKM_VEC3_COMPONENT(lvec3, vkm_lvec3, ecs_i64_t, 0);
-  CVKM_VEC3_COMPONENT(ulvec3, vkm_ulvec3, ecs_u64_t, 0);
-  CVKM_VEC3_COMPONENT(vec3, vkm_vec3, ecs_f32_t, 0);
-  CVKM_VEC3_COMPONENT(dvec3, vkm_dvec3, ecs_f64_t, 0);
-  CVKM_VEC4_COMPONENT(bvec4, vkm_bvec4, ecs_i8_t, 0);
-  CVKM_VEC4_COMPONENT(ubvec4, vkm_ubvec4, ecs_u8_t, 0);
-  CVKM_VEC4_COMPONENT(svec4, vkm_svec4, ecs_i16_t, 0);
-  CVKM_VEC4_COMPONENT(usvec4, vkm_usvec4, ecs_u16_t, 0);
-  CVKM_VEC4_COMPONENT(ivec4, vkm_ivec4, ecs_i32_t, 0);
-  CVKM_VEC4_COMPONENT(uvec4, vkm_uvec4, ecs_u32_t, 0);
-  CVKM_VEC4_COMPONENT(lvec4, vkm_lvec4, ecs_i64_t, 0);
-  CVKM_VEC4_COMPONENT(ulvec4, vkm_ulvec4, ecs_u64_t, 0);
-  CVKM_VEC4_COMPONENT(vec4, vkm_vec4, ecs_f32_t, 0);
-  CVKM_VEC4_COMPONENT(dvec4, vkm_dvec4, ecs_f64_t, 0);
-  ECS_COMPONENT_DEFINE(world, vkm_mat3);
+  // Preserve the C symbol for bindings and expose the PascalCase name in queries.
+#define CVKM_REGISTER_COMPONENT(type, name) \
+  ECS_COMPONENT_DEFINE(world, type); \
+  ecs_set_name(world, ecs_id(type), #name);
+  CVKM_COMPONENTS(CVKM_REGISTER_COMPONENT)
+#undef CVKM_REGISTER_COMPONENT
+
+  CVKM_VEC2_COMPONENT(vkm_bvec2, ecs_i8_t, 0);
+  CVKM_VEC2_COMPONENT(vkm_ubvec2, ecs_u8_t, 0);
+  CVKM_VEC2_COMPONENT(vkm_svec2, ecs_i16_t, 0);
+  CVKM_VEC2_COMPONENT(vkm_usvec2, ecs_u16_t, 0);
+  CVKM_VEC2_COMPONENT(vkm_ivec2, ecs_i32_t, 0);
+  CVKM_VEC2_COMPONENT(vkm_uvec2, ecs_u32_t, 0);
+  CVKM_VEC2_COMPONENT(vkm_lvec2, ecs_i64_t, 0);
+  CVKM_VEC2_COMPONENT(vkm_ulvec2, ecs_u64_t, 0);
+  CVKM_VEC2_COMPONENT(vkm_vec2, ecs_f32_t, 0);
+  CVKM_VEC2_COMPONENT(vkm_dvec2, ecs_f64_t, 0);
+  CVKM_VEC3_COMPONENT(vkm_bvec3, ecs_i8_t, 0);
+  CVKM_VEC3_COMPONENT(vkm_ubvec3, ecs_u8_t, 0);
+  CVKM_VEC3_COMPONENT(vkm_svec3, ecs_i16_t, 0);
+  CVKM_VEC3_COMPONENT(vkm_usvec3, ecs_u16_t, 0);
+  CVKM_VEC3_COMPONENT(vkm_ivec3, ecs_i32_t, 0);
+  CVKM_VEC3_COMPONENT(vkm_uvec3, ecs_u32_t, 0);
+  CVKM_VEC3_COMPONENT(vkm_lvec3, ecs_i64_t, 0);
+  CVKM_VEC3_COMPONENT(vkm_ulvec3, ecs_u64_t, 0);
+  CVKM_VEC3_COMPONENT(vkm_vec3, ecs_f32_t, 0);
+  CVKM_VEC3_COMPONENT(vkm_dvec3, ecs_f64_t, 0);
+  CVKM_VEC4_COMPONENT(vkm_bvec4, ecs_i8_t, 0);
+  CVKM_VEC4_COMPONENT(vkm_ubvec4, ecs_u8_t, 0);
+  CVKM_VEC4_COMPONENT(vkm_svec4, ecs_i16_t, 0);
+  CVKM_VEC4_COMPONENT(vkm_usvec4, ecs_u16_t, 0);
+  CVKM_VEC4_COMPONENT(vkm_ivec4, ecs_i32_t, 0);
+  CVKM_VEC4_COMPONENT(vkm_uvec4, ecs_u32_t, 0);
+  CVKM_VEC4_COMPONENT(vkm_lvec4, ecs_i64_t, 0);
+  CVKM_VEC4_COMPONENT(vkm_ulvec4, ecs_u64_t, 0);
+  CVKM_VEC4_COMPONENT(vkm_vec4, ecs_f32_t, 0);
+  CVKM_VEC4_COMPONENT(vkm_dvec4, ecs_f64_t, 0);
   ecs_struct(
     world,
     {
@@ -2641,119 +2830,61 @@ void cvkmImport(ecs_world_t* world) {
       },
     }
   );
-  ecs_set_name(world, ecs_id(vkm_mat3), "mat3");
-  ecs_set_symbol(world, ecs_id(vkm_mat3), "mat3");
-  CVKM_MAT4_COMPONENT(mat4, vkm_mat4, ecs_f32_t);
-  CVKM_VEC4_COMPONENT(quat, vkm_quat, ecs_f32_t, 0);
-  ECS_COMPONENT_DEFINE(world, vkm_versor);
+  CVKM_MAT4_COMPONENT(vkm_mat4, ecs_f32_t);
+  CVKM_VEC4_COMPONENT(vkm_quat, ecs_f32_t, 0);
   ecs_add_pair(world, ecs_id(vkm_versor), EcsIsA, ecs_id(vkm_quat));
-  CVKM_VEC2_COMPONENT(Position2D, Position2D, ecs_f32_t, EcsMeters);
-  CVKM_VEC3_COMPONENT(Position3D, Position3D, ecs_f32_t, EcsMeters);
-  CVKM_VEC4_COMPONENT(Position4D, Position4D, ecs_f32_t, EcsMeters);
-  CVKM_VEC2_COMPONENT(DoublePosition2D, DoublePosition2D, ecs_f64_t, EcsMeters);
-  CVKM_VEC3_COMPONENT(DoublePosition3D, DoublePosition3D, ecs_f64_t, EcsMeters);
-  CVKM_VEC4_COMPONENT(DoublePosition4D, DoublePosition4D, ecs_f64_t, EcsMeters);
-  ECS_COMPONENT_DEFINE(world, Rotation2D);
-  ecs_add_pair(world, ecs_id(Rotation2D), EcsIsA, EcsRadians);
-  ECS_COMPONENT_DEFINE(world, Rotation3D);
-  ecs_add_pair(world, ecs_id(Rotation3D), EcsIsA, ecs_id(vkm_versor));
-  ECS_COMPONENT_DEFINE(world, Scale);
-  ecs_add_pair(world, ecs_id(Scale), EcsIsA, EcsF32);
-  ECS_COMPONENT_DEFINE(world, Scale2D);
-  ecs_add_pair(world, ecs_id(Scale2D), EcsIsA, ecs_id(vkm_vec2));
-  ECS_COMPONENT_DEFINE(world, Scale3D);
-  ecs_add_pair(world, ecs_id(Scale3D), EcsIsA, ecs_id(vkm_vec3));
-  ECS_COMPONENT_DEFINE(world, Scale4D);
-  ecs_add_pair(world, ecs_id(Scale4D), EcsIsA, ecs_id(vkm_vec4));
-  CVKM_MAT4_COMPONENT(Transform, Transform, ecs_f32_t);
-  CVKM_VEC2_COMPONENT(Velocity2D, Velocity2D, ecs_f32_t, EcsMetersPerSecond);
-  CVKM_VEC3_COMPONENT(Velocity3D, Velocity3D, ecs_f32_t, EcsMetersPerSecond);
-  CVKM_VEC4_COMPONENT(Velocity4D, Velocity4D, ecs_f32_t, EcsMetersPerSecond);
-  CVKM_VEC2_COMPONENT(Acceleration2D, Acceleration2D, ecs_f32_t, 0);
-  CVKM_VEC3_COMPONENT(Acceleration3D, Acceleration3D, ecs_f32_t, 0);
-  CVKM_VEC4_COMPONENT(Acceleration4D, Acceleration4D, ecs_f32_t, 0);
-  CVKM_VEC2_COMPONENT(Force2D, Force2D, ecs_f32_t, EcsNewton);
-  CVKM_VEC3_COMPONENT(Force3D, Force3D, ecs_f32_t, EcsNewton);
-  CVKM_VEC4_COMPONENT(Force4D, Force4D, ecs_f32_t, EcsNewton);
-  ECS_COMPONENT_DEFINE(world, Mass);
-  ecs_add_pair(world, ecs_id(Mass), EcsIsA, EcsKiloGrams);
-  ECS_COMPONENT_DEFINE(world, Damping);
-  ecs_primitive(world, { .entity = ecs_id(Damping), .kind = EcsF32 });
-  ECS_COMPONENT_DEFINE(world, Gravity2D);
-  ecs_add_pair(world, ecs_id(Gravity2D), EcsIsA, ecs_id(Acceleration2D));
-  ECS_COMPONENT_DEFINE(world, Gravity3D);
-  ecs_add_pair(world, ecs_id(Gravity3D), EcsIsA, ecs_id(Acceleration3D));
-  ECS_COMPONENT_DEFINE(world, Gravity4D);
-  ecs_add_pair(world, ecs_id(Gravity4D), EcsIsA, ecs_id(Acceleration4D));
-  ECS_COMPONENT_DEFINE(world, GravityScale);
-  ecs_primitive(world, { .entity = ecs_id(GravityScale), .kind = EcsF32 });
+  CVKM_VEC2_COMPONENT(vkm_position2d, ecs_f32_t, EcsMeters);
+  CVKM_VEC3_COMPONENT(vkm_position3d, ecs_f32_t, EcsMeters);
+  CVKM_VEC4_COMPONENT(vkm_position4d, ecs_f32_t, EcsMeters);
+  CVKM_VEC2_COMPONENT(vkm_double_position2d, ecs_f64_t, EcsMeters);
+  CVKM_VEC3_COMPONENT(vkm_double_position3d, ecs_f64_t, EcsMeters);
+  CVKM_VEC4_COMPONENT(vkm_double_position4d, ecs_f64_t, EcsMeters);
+  ecs_add_pair(world, ecs_id(vkm_rotation2d), EcsIsA, EcsRadians);
+  ecs_add_pair(world, ecs_id(vkm_rotation3d), EcsIsA, ecs_id(vkm_versor));
+  ecs_add_pair(world, ecs_id(vkm_uniform_scale), EcsIsA, EcsF32);
+  ecs_add_pair(world, ecs_id(vkm_scale2d), EcsIsA, ecs_id(vkm_vec2));
+  ecs_add_pair(world, ecs_id(vkm_scale3d), EcsIsA, ecs_id(vkm_vec3));
+  ecs_add_pair(world, ecs_id(vkm_scale4d), EcsIsA, ecs_id(vkm_vec4));
+  ecs_struct(world, {
+    .entity = ecs_id(vkm_transform2d),
+    .members = {
+      CVKM_MEMBER(position, vkm_position2d, vkm_transform2d, 0),
+      CVKM_MEMBER(rotation, ecs_f32_t, vkm_transform2d, EcsRadians),
+      CVKM_MEMBER(scale, vkm_vec2, vkm_transform2d, 0),
+    },
+  });
+  ecs_struct(world, {
+    .entity = ecs_id(vkm_transform3d),
+    .members = {
+      CVKM_MEMBER(position, vkm_position3d, vkm_transform3d, 0),
+      CVKM_MEMBER(rotation, vkm_quat, vkm_transform3d, 0),
+      CVKM_MEMBER(scale, vkm_vec3, vkm_transform3d, 0),
+    },
+  });
+  CVKM_VEC2_COMPONENT(vkm_velocity2d, ecs_f32_t, EcsMetersPerSecond);
+  CVKM_VEC3_COMPONENT(vkm_velocity3d, ecs_f32_t, EcsMetersPerSecond);
+  CVKM_VEC4_COMPONENT(vkm_velocity4d, ecs_f32_t, EcsMetersPerSecond);
+  CVKM_VEC2_COMPONENT(vkm_acceleration2d, ecs_f32_t, 0);
+  CVKM_VEC3_COMPONENT(vkm_acceleration3d, ecs_f32_t, 0);
+  CVKM_VEC4_COMPONENT(vkm_acceleration4d, ecs_f32_t, 0);
+  CVKM_VEC2_COMPONENT(vkm_force2d, ecs_f32_t, EcsNewton);
+  CVKM_VEC3_COMPONENT(vkm_force3d, ecs_f32_t, EcsNewton);
+  CVKM_VEC4_COMPONENT(vkm_force4d, ecs_f32_t, EcsNewton);
+  ecs_add_pair(world, ecs_id(vkm_mass), EcsIsA, EcsKiloGrams);
+  ecs_primitive(world, { .entity = ecs_id(vkm_damping), .kind = EcsF32 });
+  ecs_add_pair(world, ecs_id(vkm_gravity2d), EcsIsA, ecs_id(vkm_acceleration2d));
+  ecs_add_pair(world, ecs_id(vkm_gravity3d), EcsIsA, ecs_id(vkm_acceleration3d));
+  ecs_add_pair(world, ecs_id(vkm_gravity4d), EcsIsA, ecs_id(vkm_acceleration4d));
+  ecs_primitive(world, { .entity = ecs_id(vkm_gravity_scale), .kind = EcsF32 });
 
-  ecs_set_hooks(world, vkm_bvec2, { .ctor = ecs_ctor(vkm_bvec2) });
-  ecs_set_hooks(world, vkm_ubvec2, { .ctor = ecs_ctor(vkm_ubvec2) });
-  ecs_set_hooks(world, vkm_svec2, { .ctor = ecs_ctor(vkm_svec2) });
-  ecs_set_hooks(world, vkm_usvec2, { .ctor = ecs_ctor(vkm_usvec2) });
-  ecs_set_hooks(world, vkm_ivec2, { .ctor = ecs_ctor(vkm_ivec2) });
-  ecs_set_hooks(world, vkm_uvec2, { .ctor = ecs_ctor(vkm_uvec2) });
-  ecs_set_hooks(world, vkm_lvec2, { .ctor = ecs_ctor(vkm_lvec2) });
-  ecs_set_hooks(world, vkm_ulvec2, { .ctor = ecs_ctor(vkm_ulvec2) });
-  ecs_set_hooks(world, vkm_vec2, { .ctor = ecs_ctor(vkm_vec2) });
-  ecs_set_hooks(world, vkm_dvec2, { .ctor = ecs_ctor(vkm_dvec2) });
-  ecs_set_hooks(world, vkm_bvec3, { .ctor = ecs_ctor(vkm_bvec3) });
-  ecs_set_hooks(world, vkm_ubvec3, { .ctor = ecs_ctor(vkm_ubvec3) });
-  ecs_set_hooks(world, vkm_svec3, { .ctor = ecs_ctor(vkm_svec3) });
-  ecs_set_hooks(world, vkm_usvec3, { .ctor = ecs_ctor(vkm_usvec3) });
-  ecs_set_hooks(world, vkm_ivec3, { .ctor = ecs_ctor(vkm_ivec3) });
-  ecs_set_hooks(world, vkm_uvec3, { .ctor = ecs_ctor(vkm_uvec3) });
-  ecs_set_hooks(world, vkm_lvec3, { .ctor = ecs_ctor(vkm_lvec3) });
-  ecs_set_hooks(world, vkm_ulvec3, { .ctor = ecs_ctor(vkm_ulvec3) });
-  ecs_set_hooks(world, vkm_vec3, { .ctor = ecs_ctor(vkm_vec3) });
-  ecs_set_hooks(world, vkm_dvec3, { .ctor = ecs_ctor(vkm_dvec3) });
-  ecs_set_hooks(world, vkm_bvec4, { .ctor = ecs_ctor(vkm_bvec4) });
-  ecs_set_hooks(world, vkm_ubvec4, { .ctor = ecs_ctor(vkm_ubvec4) });
-  ecs_set_hooks(world, vkm_svec4, { .ctor = ecs_ctor(vkm_svec4) });
-  ecs_set_hooks(world, vkm_usvec4, { .ctor = ecs_ctor(vkm_usvec4) });
-  ecs_set_hooks(world, vkm_ivec4, { .ctor = ecs_ctor(vkm_ivec4) });
-  ecs_set_hooks(world, vkm_uvec4, { .ctor = ecs_ctor(vkm_uvec4) });
-  ecs_set_hooks(world, vkm_lvec4, { .ctor = ecs_ctor(vkm_lvec4) });
-  ecs_set_hooks(world, vkm_ulvec4, { .ctor = ecs_ctor(vkm_ulvec4) });
-  ecs_set_hooks(world, vkm_vec4, { .ctor = ecs_ctor(vkm_vec4) });
-  ecs_set_hooks(world, vkm_dvec4, { .ctor = ecs_ctor(vkm_dvec4) });
-  ecs_set_hooks(world, vkm_mat3, { .ctor = ecs_ctor(vkm_mat3) });
-  ecs_set_hooks(world, vkm_mat4, { .ctor = ecs_ctor(vkm_mat4) });
-  ecs_set_hooks(world, vkm_quat, { .ctor = ecs_ctor(vkm_quat) });
-  ecs_set_hooks(world, vkm_versor, { .ctor = ecs_ctor(vkm_versor) });
-  ecs_set_hooks(world, Position2D, { .ctor = ecs_ctor(Position2D) });
-  ecs_set_hooks(world, Position3D, { .ctor = ecs_ctor(Position3D) });
-  ecs_set_hooks(world, Position4D, { .ctor = ecs_ctor(Position4D) });
-  ecs_set_hooks(world, DoublePosition2D, { .ctor = ecs_ctor(DoublePosition2D) });
-  ecs_set_hooks(world, DoublePosition3D, { .ctor = ecs_ctor(DoublePosition3D) });
-  ecs_set_hooks(world, DoublePosition4D, { .ctor = ecs_ctor(DoublePosition4D) });
-  ecs_set_hooks(world, Rotation2D, { .ctor = ecs_ctor(Rotation2D) });
-  ecs_set_hooks(world, Rotation3D, { .ctor = ecs_ctor(Rotation3D) });
-  ecs_set_hooks(world, Scale, { .ctor = ecs_ctor(Scale) });
-  ecs_set_hooks(world, Scale2D, { .ctor = ecs_ctor(Scale2D) });
-  ecs_set_hooks(world, Scale3D, { .ctor = ecs_ctor(Scale3D) });
-  ecs_set_hooks(world, Scale4D, { .ctor = ecs_ctor(Scale4D) });
-  ecs_set_hooks(world, Transform, { .ctor = ecs_ctor(Transform) });
-  ecs_set_hooks(world, Velocity2D, { .ctor = ecs_ctor(Velocity2D) });
-  ecs_set_hooks(world, Velocity3D, { .ctor = ecs_ctor(Velocity3D) });
-  ecs_set_hooks(world, Velocity4D, { .ctor = ecs_ctor(Velocity4D) });
-  ecs_set_hooks(world, Acceleration2D, { .ctor = ecs_ctor(Acceleration2D) });
-  ecs_set_hooks(world, Acceleration3D, { .ctor = ecs_ctor(Acceleration3D) });
-  ecs_set_hooks(world, Acceleration4D, { .ctor = ecs_ctor(Acceleration4D) });
-  ecs_set_hooks(world, Force2D, { .ctor = ecs_ctor(Force2D) });
-  ecs_set_hooks(world, Force3D, { .ctor = ecs_ctor(Force3D) });
-  ecs_set_hooks(world, Force4D, { .ctor = ecs_ctor(Force4D) });
-  ecs_set_hooks(world, Mass, { .ctor = ecs_ctor(Mass) });
-  ecs_set_hooks(world, Damping, { .ctor = ecs_ctor(Damping) });
-  ecs_set_hooks(world, Gravity2D, { .ctor = ecs_ctor(Gravity2D) });
-  ecs_set_hooks(world, Gravity3D, { .ctor = ecs_ctor(Gravity3D) });
-  ecs_set_hooks(world, Gravity4D, { .ctor = ecs_ctor(Gravity4D) });
-  ecs_set_hooks(world, GravityScale, { .ctor = ecs_ctor(GravityScale) });
+#define CVKM_SET_CTOR(type, name) ecs_set_hooks(world, type, { .ctor = ecs_ctor(type) });
+  CVKM_COMPONENTS(CVKM_SET_CTOR)
+#undef CVKM_SET_CTOR
 }
 
 #undef CVKM_FLECS_IMPLEMENTATION
 #endif
+#undef CVKM_COMPONENTS
 #endif
 
 #if !defined(_MSC_VER) || defined(__clang__)

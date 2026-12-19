@@ -544,14 +544,14 @@ static MunitResult scalar_edges(const MunitParameter* params, void* userdata) {
 }
 
 static void Simulate(ecs_iter_t* it) {
-  Position2D* positions = ecs_field(it, Position2D, 0);
-  Velocity2D* velocities = ecs_field(it, Velocity2D, 1);
-  const Damping* dampings = ecs_field(it, Damping, 3);
+  vkm_position2d* positions = ecs_field(it, vkm_position2d, 0);
+  vkm_velocity2d* velocities = ecs_field(it, vkm_velocity2d, 1);
+  const vkm_damping* dampings = ecs_field(it, vkm_damping, 3);
 
   for (int i = 0; i < it->count; i++) {
-    Position2D* position = positions + i;
-    Velocity2D* velocity = velocities + i;
-    const Damping* damping = dampings ? dampings + i : NULL;
+    vkm_position2d* position = positions + i;
+    vkm_velocity2d* velocity = velocities + i;
+    const vkm_damping* damping = dampings ? dampings + i : NULL;
 
     vkm_vec2 delta;
     vkm_mul(velocity, it->delta_time, &delta);
@@ -568,27 +568,78 @@ static void Simulate(ecs_iter_t* it) {
   }
 }
 
+static MunitResult transform_math(const MunitParameter* params, void* userdata) {
+  (void)params;
+  (void)userdata;
+  const vkm_mat3 matrix = { .raw = { 1, 0, 5, 2, 1, 6, 3, 4, 0 } };
+  vkm_mat3 inverse = matrix;
+  vkm_invert(&inverse, &inverse);
+  vkm_mul(&matrix, &inverse, &inverse);
+  for (int index = 0; index < 9; ++index) {
+    munit_assert_float(fabsf(inverse.raw[index] - CVKM_MAT3_IDENTITY.raw[index]), <, 1e-5f);
+  }
+  vkm_transform2d parent = CVKM_TRANSFORM2D_IDENTITY;
+  vkm_transform2d child = CVKM_TRANSFORM2D_IDENTITY;
+  parent.position.x = 10;
+  parent.rotation = CVKM_PI_2_F;
+  child.position.x = 2;
+  vkm_transform2d_compose(&parent, &child, &inverse);
+  vkm_vec2 point = CVKM_VEC2_ZERO;
+  vkm_mat3_transform_point(&inverse, &point, &point);
+  munit_assert_float(fabsf(point.x - 10), <, 1e-5f);
+  munit_assert_float(fabsf(point.y - 2), <, 1e-5f);
+  vkm_transform3d transform = CVKM_TRANSFORM3D_IDENTITY;
+  transform.rotation.z = transform.rotation.w = 2;
+  transform.position.x = 3;
+  vkm_mat4 world, view;
+  vkm_transform3d_to_mat4(&transform, &world);
+  vkm_mat4_view(&transform.position, &transform.rotation, &view);
+  vkm_vec3 vector = { { 1, 0, 0 } };
+  vkm_quat_rotate_vec3(&transform.rotation, &vector, &vector);
+  munit_assert_float(vector.y, ==, 1);
+  vkm_mat4_transform_point(&world, &vector, &vector);
+  munit_assert_float(vector.x, ==, 2);
+  munit_assert_true(vkm_mat4_project_point(&view, &vector, &vector));
+  munit_assert_float(vector.y, ==, 1);
+  return MUNIT_OK;
+}
+
 static MunitResult flecs(const MunitParameter* params, void* userdata) {
   (void)params;
   ecs_world_t* world = userdata;
+
+  munit_assert_true(ecs_lookup(world, "cvkm.Vec3") == ecs_id(vkm_vec3));
+  munit_assert_true(ecs_lookup(world, "cvkm.Position3D") == ecs_id(vkm_position3d));
+  munit_assert_true(ecs_id(vkm_position3d) != ecs_id(vkm_vec3));
+  munit_assert_string_equal(ecs_get_symbol(world, ecs_id(vkm_position3d)), "vkm_position3d");
+  munit_assert_true(ecs_lookup(world, "cvkm.Scale") == ecs_id(vkm_uniform_scale));
+  munit_assert_true(ecs_lookup(world, "cvkm.Transform2D") == ecs_id(vkm_transform2d));
+  munit_assert_true(ecs_lookup(world, "cvkm.Transform3D") == ecs_id(vkm_transform3d));
+  munit_assert_true(ecs_lookup(world, "cvkm.Transform3D.rotation") != 0);
+  const ecs_entity_t entity = ecs_new(world);
+  ecs_add(world, entity, vkm_transform2d);
+  ecs_add(world, entity, vkm_transform3d);
+  munit_assert_float(ecs_get(world, entity, vkm_transform2d)->scale.y, ==, 1);
+  munit_assert_float(ecs_get(world, entity, vkm_transform3d)->rotation.w, ==, 1);
+  munit_assert_float(ecs_get(world, entity, vkm_transform3d)->scale.z, ==, 1);
 
   const ecs_entity_t damped = ecs_new(world);
   const ecs_entity_t undamped = ecs_new(world);
   const ecs_entity_t entities[] = { damped, undamped };
   for (int i = 0; i < 2; ++i) {
-    ecs_add(world, entities[i], Position2D);
-    ecs_set(world, entities[i], Velocity2D, { .x = 4.0f, .y = 2.0f });
-    ecs_add(world, entities[i], Mass);
-    munit_assert_float(*ecs_get(world, entities[i], Mass), ==, 1.0f);
+    ecs_add(world, entities[i], vkm_position2d);
+    ecs_set(world, entities[i], vkm_velocity2d, { .x = 4.0f, .y = 2.0f });
+    ecs_add(world, entities[i], vkm_mass);
+    munit_assert_float(*ecs_get(world, entities[i], vkm_mass), ==, 1.0f);
   }
-  ecs_add(world, damped, Damping);
-  munit_assert_float(*ecs_get(world, damped, Damping), ==, 0.999f);
+  ecs_add(world, damped, vkm_damping);
+  munit_assert_float(*ecs_get(world, damped, vkm_damping), ==, 0.999f);
 
   munit_assert_true(ecs_progress(world, 0.5f));
   const float expected_y = 2.0f - 9.81f * 0.5f;
   for (int i = 0; i < 2; ++i) {
-    const Position2D* position = ecs_get(world, entities[i], Position2D);
-    const Velocity2D* velocity = ecs_get(world, entities[i], Velocity2D);
+    const vkm_position2d* position = ecs_get(world, entities[i], vkm_position2d);
+    const vkm_velocity2d* velocity = ecs_get(world, entities[i], vkm_velocity2d);
     const float damping = entities[i] == damped ? 0.999f : 1.0f;
     munit_assert_float(position->x, ==, 2.0f);
     munit_assert_float(position->y, ==, 1.0f);
@@ -677,6 +728,7 @@ int main(const int argc, char* const* argv) {
   MunitTest mat4_tests[] = {
     DEFINE_TEST("/translate", translate),
     DEFINE_TEST("/products", matrix_products),
+    DEFINE_TEST("/transforms", transform_math),
     DEFINE_TEST("/inverse", matrix_inverse),
     DEFINE_TEST("/rotation-conversions", rotation_conversions),
     DEFINE_TEST("/camera-transforms", camera_transforms),

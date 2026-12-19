@@ -77,8 +77,17 @@ The axis passed to `vkm_make_rotation` or `vkm_rotate` and the quaternion passed
 and target points. `vkm_look_rotation` takes a normalized direction. Both need an up vector that
 forms a nonzero cross product with the viewing direction.
 
-`vkm_invert` uses single precision to invert a nonsingular `vkm_mat4`. Pass the same matrix as both
-arguments to invert it in place.
+`vkm_invert` uses single precision to invert a nonsingular `vkm_mat3` or `vkm_mat4`. Pass the same matrix as both
+arguments to invert it in place. Use `vkm_mul` for same-size matrix products and
+`vkm_mat3_mul_vec3` or `vkm_mat4_mul_vec4` for column vectors.
+
+Initialize a transform with `CVKM_TRANSFORM2D_IDENTITY` or `CVKM_TRANSFORM3D_IDENTITY`.
+Convert it with `vkm_transform2d_to_mat3` or `vkm_transform3d_to_mat4`. Both apply scale,
+rotation and translation in that order. The 2D angle is in radians. The 3D quaternion must have
+finite nonzero squared length. The corresponding `_compose(parent, child, result)` functions
+produce matrices so they can represent shear. Use the matrix functions ending in
+`_transform_vector` for the linear part, `_transform_point` to include translation, and
+`_project_point` to also divide by the homogeneous coordinate (returns false for zero).
 
 ## [Flecs](https://www.flecs.dev/flecs/) module
 
@@ -86,16 +95,25 @@ This library provides the `cvkm` module, providing components useful for graphic
 themselves). Define `CVKM_ENABLE_FLECS` project-wide, define `CVKM_FLECS_IMPLEMENTATION` in **one** `.c` file before
 including `cvkm.h`, then you can do `ECS_IMPORT(world, cvkm);`
 
-| Component          | Equivalent  |
-|--------------------|-------------|
-| `Position2D`       | `vkm_vec2`  |
-| `Position3D`       | `vkm_vec3`  |
-| `DoublePosition2D` | `vkm_dvec2` |
-| `DoublePosition3D` | `vkm_dvec3` |
-| `Velocity2D`       | `vkm_vec2`  |
-| `Velocity3D`       | `vkm_vec3`  |
-| `Mass`             | `float`     |
-| `Damping`          | `float`     |
+The C aliases are available even when Flecs is disabled. Use the C type with
+`ecs_id`, `ecs_add` and `ecs_get`. Flecs keeps the C name as the symbol and uses
+PascalCase in queries. For example, `ecs_id(vkm_position3d)` identifies
+`cvkm.Position3D`. It has a separate component ID from `cvkm.Vec3` despite sharing
+the same representation.
+
+| C type | Flecs name | Underlying type |
+| --- | --- | --- |
+| `vkm_vec3` | `Vec3` | Three floats |
+| `vkm_position3d` | `Position3D` | `vkm_vec3` |
+| `vkm_double_position3d` | `DoublePosition3D` | `vkm_dvec3` |
+| `vkm_rotation3d` | `Rotation3D` | `vkm_versor` |
+| `vkm_uniform_scale` | `Scale` | `float` |
+| `vkm_scale3d` | `Scale3D` | `vkm_vec3` |
+| `vkm_transform2d` | `Transform2D` | Position, angle, scale |
+| `vkm_transform3d` | `Transform3D` | Position, quaternion, scale |
+| `vkm_velocity3d` | `Velocity3D` | `vkm_vec3` |
+| `vkm_mass` | `Mass` | `float` |
+| `vkm_damping` | `Damping` | `float` |
 
 ## Testing
 Do a standard CMake build to build the tests. CTest is supported.
